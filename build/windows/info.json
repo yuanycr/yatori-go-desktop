@@ -1,9 +1,11 @@
 {
 	"fixed": {
-		"file_version": "{{.Info.ProductVersion}}"
+		"file_version": "0.4.2.1",
+		"product_version": "0.4.2.1"
 	},
 	"info": {
 		"0000": {
+			"FileVersion": "{{.Info.ProductVersion}}",
 			"ProductVersion": "{{.Info.ProductVersion}}",
 			"CompanyName": "{{.Info.CompanyName}}",
 			"FileDescription": "{{.Info.ProductName}}",

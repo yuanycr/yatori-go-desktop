@@ -1,9 +1,70 @@
 package service
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestQBankProbeShowsRequestedQuestionAndActualAnswer(t *testing.T) {
+	stems := make(map[string]bool)
+	for _, p := range questionBankProbes {
+		if p.stem == "" || stems[p.stem] || len(p.options) != 4 {
+			t.Fatalf("invalid probe: %+v", p)
+		}
+		stems[p.stem] = true
+	}
+	if len(stems) != 5 {
+		t.Fatalf("want five different questions, got %d", len(stems))
+	}
+	for _, raw := range []string{`{"answer":"接口原样返回"}`, `{"data":{"questions":[{"answer":"接口原样返回"}]}}`, `{"msg":"未收录"}`} {
+		var stem string
+		var requests int
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests++
+			stem = r.URL.Query().Get("title")
+			_, _ = w.Write([]byte(raw))
+		}))
+		msg, err := TestQuestionBank(ApiQueSetting{Url: server.URL, Protocol: "ocs", Method: "GET"})
+		server.Close()
+		if !stems[stem] || requests != 1 {
+			t.Fatalf("stem=%q requests=%d", stem, requests)
+		}
+		if strings.Contains(raw, "未收录") {
+			if err == nil || !strings.Contains(err.Error(), stem) || !strings.Contains(err.Error(), "未收录") {
+				t.Fatalf("missing query context: %v", err)
+			}
+			continue
+		}
+		if err != nil || !strings.Contains(msg, "测试题「"+stem+"」，解析答案：接口原样返回") {
+			t.Fatalf("result=%q err=%v", msg, err)
+		}
+	}
+}
+
+func TestQBankMultiDelimiterMatchesOptions(t *testing.T) {
+	for _, c := range []struct {
+		raw  string
+		want []string
+	}{
+		{"甲#乙", []string{"甲", "乙"}},
+		{"甲#!#乙", []string{"甲", "乙"}},
+		{"甲###乙", []string{"甲", "乙"}},
+		{"科目#1", []string{"科目#1"}},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"answer":"` + c.raw + `"}`))
+		}))
+		res, err := QueryQuestionBank(ApiQueSetting{Url: server.URL, Protocol: "ocs", AnswerSplit: "#!#"},
+			QuestionBankQuestion{Type: "多选题", Content: "测试", Options: []string{"甲", "乙", "科目#1"}})
+		server.Close()
+		if err != nil || !reflect.DeepEqual(res.Answers, c.want) {
+			t.Fatalf("raw=%q result=%v err=%v", c.raw, res.Answers, err)
+		}
+	}
+}
 
 func TestExtractAnswersWanjuan(t *testing.T) {
 	raw := `{"code":1,"data":{"questions":[{"answer":"A#C"}]}}`

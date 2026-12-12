@@ -1,3 +1,4 @@
+import { importOCS } from '../lib/ocs'
 import { useEffect, useState } from 'react'
 import { Eye, EyeOff, Upload, Download, FolderOpen, Save, Zap } from 'lucide-react'
 import { api } from '../lib/api'
@@ -25,65 +26,48 @@ function isPresetAIUrl(url: string) {
   return value === '' || AI_PRESET_URLS.includes(value)
 }
 
-const QUESTION_BANK_PRESETS = [
+type QuestionBankPreset = {
+  value: string
+  label: string
+  url: string
+  method: string
+  contentType: string
+  tokenParam: string
+  authType: string
+  questionField: string
+  typeField: string
+  optionsField: string
+  courseNameField: string
+  optionsFormat: string
+  typeMap: string
+  answerPath: string
+  answerSplit: string
+  headers?: Record<string, string>
+}
+
+const QUESTION_BANK_PRESETS: QuestionBankPreset[] = [
   { value: 'yatori', label: 'Yatori 原协议（Yatori）', url: 'http://localhost:8083', method: 'POST', contentType: 'json', tokenParam: 'token', authType: 'none', questionField: 'content', typeField: 'type', optionsField: 'options', courseNameField: 'courseName', optionsFormat: 'array', typeMap: '', answerPath: 'question.answers', answerSplit: '#' },
-  { value: 'wanjuan', label: '万卷题库（AXE）', url: 'https://tk.wanjuantiku.com/api/query', method: 'POST', contentType: 'form', tokenParam: 'token', authType: 'form', questionField: 'tm', typeField: 'type', optionsField: 'options', courseNameField: 'coursename', optionsFormat: 'text', typeMap: 'single=single,multiple=multiple,judge=judge,fill=completion,short=short', answerPath: 'data.questions.0.answer', answerSplit: '#' },
   { value: 'zerror', label: 'ZE 题库（ZError）', url: 'https://api.zaizhexue.top/api/query', method: 'GET', contentType: 'json', tokenParam: 'token', authType: 'query', questionField: 'title', typeField: 'type', optionsField: 'options', courseNameField: 'courseName', optionsFormat: 'text', typeMap: '', answerPath: 'data.data', answerSplit: '#' },
   { value: 'xhwlgzs', label: '小杭题库（XHWL）', url: 'https://api.tiku.xhwlgzs.cn/v1/questions/search', method: 'POST', contentType: 'json', tokenParam: 'Authorization', authType: 'bearer', questionField: 'value', typeField: 'type', optionsField: 'options', courseNameField: '', optionsFormat: 'object', typeMap: 'single=0,multiple=1,fill=2,judge=3,short=4', answerPath: 'data.answer', answerSplit: '#' },
-  { value: 'ocs', label: 'OCS 兼容接口（OCS Compatible）', url: '', method: 'POST', contentType: 'json', tokenParam: 'token', authType: 'query', questionField: 'title', typeField: 'type', optionsField: 'options', courseNameField: 'courseName', optionsFormat: 'array', typeMap: '', answerPath: 'data.answer', answerSplit: '#' },
+  { value: 'ocs', label: 'OCS 兼容接口（OCS Compatible）', url: '', method: 'POST', contentType: 'json', tokenParam: 'token', authType: 'body', questionField: 'title', typeField: 'type', optionsField: 'options', courseNameField: '', optionsFormat: 'ocs', typeMap: 'single=single,multiple=multiple,judge=judgement,fill=completion,short=shortanswer', answerPath: 'answer', answerSplit: '#' },
   { value: 'custom', label: '自定义接口（Custom）', url: '', method: 'POST', contentType: 'json', tokenParam: 'token', authType: 'none', questionField: 'title', typeField: 'type', optionsField: 'options', courseNameField: 'courseName', optionsFormat: 'array', typeMap: '', answerPath: 'answers', answerSplit: '#' },
 ]
 const QUESTION_BANK_PRESET_URLS = QUESTION_BANK_PRESETS.map(p => p.url).filter(Boolean)
 
 function isPresetQuestionBankUrl(url: string) {
   const value = url.trim()
-  return value === '' || QUESTION_BANK_PRESET_URLS.includes(value)
+  return value === '' || QUESTION_BANK_PRESET_URLS.includes(value) || Boolean(presetForQuestionBankUrl(value))
 }
 
 function presetForQuestionBankUrl(raw: string) {
   try {
     const host = new URL(raw.trim()).host.toLowerCase()
     if (host === 'api.tiku.xhwlgzs.cn') return QUESTION_BANK_PRESETS.find(p => p.value === 'xhwlgzs')
-    if (host === 'tk.wanjuantiku.com') return QUESTION_BANK_PRESETS.find(p => p.value === 'wanjuan')
     if (host === 'api.zaizhexue.top') return QUESTION_BANK_PRESETS.find(p => p.value === 'zerror')
   } catch {
     return undefined
   }
   return undefined
-}
-
-type OCSAnswererConfig = {
-  name?: string
-  url?: string
-  method?: string
-  contentType?: string
-  data?: Record<string, unknown>
-  headers?: Record<string, string>
-  handler?: string
-}
-
-function findOCSPlaceholder(data: Record<string, unknown> | undefined, placeholder: string) {
-  if (!data) return ''
-  for (const [key, value] of Object.entries(data)) {
-    if (String(value).includes('${' + placeholder + '}')) return key
-  }
-  return ''
-}
-
-function inferAnswerPathFromHandler(handler?: string) {
-  if (!handler) return 'data'
-  if (handler.includes('res.data.data')) return 'data'
-  if (handler.includes('res.data.answer')) return 'answer'
-  if (handler.includes('res.data.answers')) return 'answers'
-  if (handler.includes('res.data.msg')) return 'msg'
-  return 'data'
-}
-
-function parseOCSAnswererConfig(text: string): OCSAnswererConfig {
-  const parsed = JSON.parse(text.trim())
-  const item = Array.isArray(parsed) ? parsed[0] : parsed
-  if (!item || typeof item !== 'object') throw new Error('OCS 配置必须是对象或对象数组')
-  return item as OCSAnswererConfig
 }
 
 export default function SettingsPage() {
@@ -161,6 +145,7 @@ export default function SettingsPage() {
           ...cfg.setting.apiQueSetting,
           protocol,
           url: isPresetQuestionBankUrl(currentUrl) ? preset.url : currentUrl,
+          extraFields: {},
           method: preset.method,
           contentType: preset.contentType,
           tokenParam: preset.tokenParam,
@@ -170,6 +155,7 @@ export default function SettingsPage() {
           optionsField: preset.optionsField,
           courseNameField: preset.courseNameField,
           optionsFormat: preset.optionsFormat,
+          headers: preset.headers || {},
           typeMap: preset.typeMap,
           answerPath: preset.answerPath,
           answerSplit: preset.answerSplit,
@@ -192,6 +178,7 @@ export default function SettingsPage() {
           ...cfg.setting.apiQueSetting,
           protocol: preset.value,
           url: preset.url,
+          extraFields: {},
           method: preset.method,
           contentType: preset.contentType,
           tokenParam: preset.tokenParam,
@@ -201,6 +188,7 @@ export default function SettingsPage() {
           optionsField: preset.optionsField,
           courseNameField: preset.courseNameField,
           optionsFormat: preset.optionsFormat,
+          headers: preset.headers || {},
           typeMap: preset.typeMap,
           answerPath: preset.answerPath,
           answerSplit: preset.answerSplit,
@@ -251,42 +239,11 @@ export default function SettingsPage() {
 
   const applyOCSConfig = () => {
     try {
-      const item = parseOCSAnswererConfig(ocsText)
-      const headers = item.headers || {}
-      const auth = headers.Authorization || headers.authorization || ''
-      let token = ''
-      let tokenParam = 'token'
-      let authType = 'none'
-      if (auth.toLowerCase().startsWith('bearer ')) {
-        token = auth.slice(7).trim()
-        tokenParam = 'Authorization'
-        authType = 'bearer'
-      } else if (auth) {
-        token = auth.trim()
-        tokenParam = 'Authorization'
-        authType = 'header'
-      }
-      const contentType = String(item.contentType || headers['Content-Type'] || headers['content-type'] || 'application/json').toLowerCase().includes('form') ? 'form' : 'json'
-      const next = {
-        ...cfg.setting.apiQueSetting,
-        protocol: 'custom',
-        url: item.url || cfg.setting.apiQueSetting.url,
-        method: String(item.method || 'POST').toUpperCase(),
-        contentType,
-        token,
-        tokenParam,
-        authType,
-        questionField: findOCSPlaceholder(item.data, 'title') || findOCSPlaceholder(item.data, 'question') || 'title',
-        typeField: findOCSPlaceholder(item.data, 'type') || 'type',
-        optionsField: findOCSPlaceholder(item.data, 'options') || 'options',
-        courseNameField: findOCSPlaceholder(item.data, 'courseName') || findOCSPlaceholder(item.data, 'course') || '',
-        optionsFormat: 'text',
-        answerPath: inferAnswerPathFromHandler(item.handler),
-        answerSplit: cfg.setting.apiQueSetting.answerSplit || '#',
-      }
+      const { next, name } = importOCS(ocsText, cfg.setting.apiQueSetting)
       setCfg({ ...cfg, setting: { ...cfg.setting, apiQueSetting: next } })
       setOcsOk(true)
-      setOcsMsg(`已应用 OCS 配置：${item.name || item.url || '未命名题库'}`)
+      const tokenNotice = next.authType !== 'none' && !next.token ? '；请填写真实 Token' : ''
+      setOcsMsg(`已应用 OCS 配置：${name}${tokenNotice}`)
     } catch (err) {
       setOcsOk(false)
       setOcsMsg(err instanceof Error ? err.message : 'OCS 配置解析失败')
@@ -298,7 +255,7 @@ export default function SettingsPage() {
     cfg.setting.aiSetting.aiType === 'SILICON' &&
     cfg.setting.aiSetting.aiUrl.includes('cloud.siliconflow')
   const questionBankNeedsToken =
-    ['wanjuan', 'zerror', 'xhwlgzs', 'ocs'].includes(cfg.setting.apiQueSetting.protocol || '') &&
+    ['zerror', 'xhwlgzs', 'ocs'].includes(cfg.setting.apiQueSetting.protocol || '') &&
     (cfg.setting.apiQueSetting.authType || 'none') !== 'none' &&
     !(cfg.setting.apiQueSetting.token || '').trim()
 
@@ -435,9 +392,6 @@ export default function SettingsPage() {
             {qbTestMsg}
           </div>
         )}
-        <div className="alert alert-info" style={{ marginBottom: 12 }}>
-          {'学习通选择“外部题库”时使用。Yatori 原协议保持兼容；万卷/ZE 会自动按各自协议转换请求和答案。'}
-        </div>
         <details className="alert alert-info" style={{ marginBottom: 12, lineHeight: 1.7 }}>
           <summary style={{ cursor: 'pointer', fontWeight: 700 }}>{'自定义第三方题库填写说明'}</summary>
           <div style={{ marginTop: 8 }}>{'请打开题库平台的 API 文档，对照“请求地址、认证方式、请求参数、响应示例”填写。URL 填查题/搜题接口，不要填登录页、用户中心、AI 出题或文档页面。'}</div>
@@ -542,8 +496,10 @@ export default function SettingsPage() {
                 value={cfg.setting.apiQueSetting.optionsFormat || 'array'}
                 options={[
                   { value: 'array', label: '数组 A.xxx' },
+                  { value: 'json', label: 'JSON 字符串数组' },
                   { value: 'object', label: '对象 {A: xxx}' },
                   { value: 'text', label: '换行文本' },
+                  { value: 'ocs', label: 'OCS 文本（|分隔）' },
                   { value: 'values', label: '仅选项文本数组' },
                 ]}
                 onChange={v => setQuestionBank('optionsFormat', String(v))}

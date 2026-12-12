@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -51,50 +52,61 @@ type QuestionBankResult struct {
 }
 
 type QuestionBankPreset struct {
-	Protocol        string `json:"protocol"`
-	Name            string `json:"name"`
-	URL             string `json:"url"`
-	Method          string `json:"method"`
-	ContentType     string `json:"contentType"`
-	TokenParam      string `json:"tokenParam"`
-	AuthType        string `json:"authType"`
-	QuestionField   string `json:"questionField"`
-	TypeField       string `json:"typeField"`
-	OptionsField    string `json:"optionsField"`
-	CourseNameField string `json:"courseNameField"`
-	OptionsFormat   string `json:"optionsFormat"`
-	TypeMap         string `json:"typeMap"`
-	AnswerPath      string `json:"answerPath"`
-	AnswerSplit     string `json:"answerSplit"`
+	Protocol        string            `json:"protocol"`
+	Name            string            `json:"name"`
+	URL             string            `json:"url"`
+	Method          string            `json:"method"`
+	ContentType     string            `json:"contentType"`
+	TokenParam      string            `json:"tokenParam"`
+	AuthType        string            `json:"authType"`
+	QuestionField   string            `json:"questionField"`
+	TypeField       string            `json:"typeField"`
+	OptionsField    string            `json:"optionsField"`
+	CourseNameField string            `json:"courseNameField"`
+	OptionsFormat   string            `json:"optionsFormat"`
+	TypeMap         string            `json:"typeMap"`
+	AnswerPath      string            `json:"answerPath"`
+	AnswerSplit     string            `json:"answerSplit"`
+	Headers         map[string]string `json:"headers,omitempty"`
 }
 
 func QuestionBankPresets() []QuestionBankPreset {
 	return []QuestionBankPreset{
 		{Protocol: "yatori", Name: "Yatori 原协议（Yatori）", URL: "http://localhost:8083", Method: "POST", ContentType: "json", AuthType: "none", QuestionField: "content", TypeField: "type", OptionsField: "options", CourseNameField: "courseName", OptionsFormat: "array", AnswerPath: "question.answers", AnswerSplit: "#"},
-		{Protocol: "wanjuan", Name: "万卷题库（AXE）", URL: "https://tk.wanjuantiku.com/api/query", Method: "POST", ContentType: "form", TokenParam: "token", AuthType: "form", QuestionField: "tm", TypeField: "type", OptionsField: "options", CourseNameField: "coursename", OptionsFormat: "text", TypeMap: "single=single,multiple=multiple,judge=judge,fill=completion,short=short", AnswerPath: "data.questions.0.answer", AnswerSplit: "#"},
 		{Protocol: "zerror", Name: "ZE 题库（ZError）", URL: "https://api.zaizhexue.top/api/query", Method: "GET", ContentType: "json", TokenParam: "token", AuthType: "query", QuestionField: "title", TypeField: "type", OptionsField: "options", CourseNameField: "courseName", OptionsFormat: "text", AnswerPath: "data.data", AnswerSplit: "#"},
 		{Protocol: "xhwlgzs", Name: "小杭题库（XHWL）", URL: "https://api.tiku.xhwlgzs.cn/v1/questions/search", Method: "POST", ContentType: "json", TokenParam: "Authorization", AuthType: "bearer", QuestionField: "value", TypeField: "type", OptionsField: "options", OptionsFormat: "object", TypeMap: "single=0,multiple=1,fill=2,judge=3,short=4", AnswerPath: "data.answer", AnswerSplit: "#"},
-		{Protocol: "ocs", Name: "OCS 兼容接口（OCS Compatible）", URL: "", Method: "POST", ContentType: "json", TokenParam: "token", AuthType: "query", QuestionField: "title", TypeField: "type", OptionsField: "options", CourseNameField: "courseName", OptionsFormat: "array", AnswerPath: "data.answer", AnswerSplit: "#"},
+		{Protocol: "ocs", Name: "OCS 兼容接口（OCS Compatible）", URL: "", Method: "POST", ContentType: "json", TokenParam: "token", AuthType: "body", QuestionField: "title", TypeField: "type", OptionsField: "options", OptionsFormat: "ocs", TypeMap: "single=single,multiple=multiple,judge=judgement,fill=completion,short=shortanswer", AnswerPath: "answer", AnswerSplit: "#"},
 		{Protocol: "custom", Name: "自定义接口（Custom）", URL: "", Method: "POST", ContentType: "json", TokenParam: "token", AuthType: "none", QuestionField: "title", TypeField: "type", OptionsField: "options", CourseNameField: "courseName", OptionsFormat: "array", AnswerPath: "answers", AnswerSplit: "#"},
 	}
 }
 
+var questionBankProbes = [...]struct {
+	stem    string
+	options [4]string
+}{
+	{"1+1 等于多少？", [4]string{"1", "2", "3", "4"}},
+	{"水的化学式是什么？", [4]string{"CO2", "O2", "H2O", "NaCl"}},
+	{"太阳系中最大的行星是哪一颗？", [4]string{"木星", "地球", "火星", "金星"}},
+	{"《春晓》的作者是谁？", [4]string{"李白", "杜甫", "白居易", "孟浩然"}},
+	{"一个字节等于多少位？", [4]string{"4", "8", "16", "32"}},
+}
+
 func TestQuestionBank(setting ApiQueSetting) (string, error) {
-	setting = normalizeQuestionBankSetting(setting)
+	probe := questionBankProbes[rand.IntN(len(questionBankProbes))]
 	q := QuestionBankQuestion{
 		Type:       "单选题",
-		Content:    "测试题：1+1 等于多少？",
-		OptionsMap: map[string]string{"A": "1", "B": "2", "C": "3", "D": "4"},
+		Content:    probe.stem,
+		Options:    probe.options[:],
 		CourseName: "连通性测试",
 	}
 	result, err := QueryQuestionBank(setting, q)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("测试题「%s」：%w", q.Content, err)
 	}
 	if len(result.Answers) == 0 {
-		return "", errors.New("接口可访问，但没有解析到答案，请检查协议、Key、答案路径或题库是否收录测试题")
+		return "", fmt.Errorf("测试题「%s」：接口可访问，但没有解析到答案", q.Content)
 	}
-	return fmt.Sprintf("题库连接成功，协议=%s，解析答案=%s", setting.Protocol, strings.Join(result.Answers, ",")), nil
+	return fmt.Sprintf("题库连接成功，测试题「%s」，解析答案：%s", q.Content, strings.Join(result.Answers, "、")), nil
 }
 
 func QueryQuestionBank(setting ApiQueSetting, q QuestionBankQuestion) (QuestionBankResult, error) {
@@ -102,8 +114,6 @@ func QueryQuestionBank(setting ApiQueSetting, q QuestionBankQuestion) (QuestionB
 	switch strings.ToLower(setting.Protocol) {
 	case "", "yatori":
 		return queryCustomQuestionBank(setting, q, true)
-	case "wanjuan", "wanxiang", "axe":
-		return queryCustomQuestionBank(setting, q, false)
 	case "zerror", "ze":
 		return queryCustomQuestionBank(setting, q, false)
 	case "xhwlgzs", "xhwlgz", "xiaohang":
@@ -117,6 +127,10 @@ func QueryQuestionBank(setting ApiQueSetting, q QuestionBankQuestion) (QuestionB
 
 func normalizeQuestionBankSetting(setting ApiQueSetting) ApiQueSetting {
 	setting.Protocol = strings.TrimSpace(setting.Protocol)
+	switch setting.Protocol {
+	case "wanjuan", "axe", "wanxiang", "tiku111wk":
+		setting.Protocol = "ocs"
+	}
 	setting.Url = strings.TrimSpace(setting.Url)
 	setting.Token = strings.TrimSpace(setting.Token)
 	setting.TokenParam = strings.TrimSpace(setting.TokenParam)
@@ -131,8 +145,20 @@ func normalizeQuestionBankSetting(setting ApiQueSetting) ApiQueSetting {
 	setting.TypeMap = strings.TrimSpace(setting.TypeMap)
 	setting.AnswerPath = strings.TrimSpace(setting.AnswerPath)
 	setting.AnswerSplit = strings.TrimSpace(setting.AnswerSplit)
+	if len(setting.Headers) > 0 {
+		headers := make(map[string]string, len(setting.Headers))
+		for key, value := range setting.Headers {
+			key = strings.TrimSpace(key)
+			value = strings.TrimSpace(value)
+			if key == "" || value == "" || strings.ContainsAny(key+value, "\r\n") || strings.EqualFold(key, "Content-Type") {
+				continue
+			}
+			headers[key] = value
+		}
+		setting.Headers = headers
+	}
 	// 从 URL 自动识别 xhwlgzs 协议，重置用户填写的 yatori 默认值
-	if strings.Contains(setting.Url, "xhwlgzs.cn") && strings.EqualFold(setting.Protocol, "yatori") {
+	if strings.Contains(setting.Url, "xhwlgzs.cn") && (setting.Protocol == "" || strings.EqualFold(setting.Protocol, "yatori")) {
 		setting.Protocol = "xhwlgzs"
 		setting.Url = strings.Replace(setting.Url, "/questions/generate", "/questions/search", 1)
 		setting.AuthType = ""
@@ -165,7 +191,7 @@ func normalizeQuestionBankSetting(setting ApiQueSetting) ApiQueSetting {
 	if setting.OptionsField == "" {
 		setting.OptionsField = "options"
 	}
-	if setting.CourseNameField == "" && setting.Protocol != "xhwlgzs" {
+	if setting.CourseNameField == "" && setting.Protocol != "xhwlgzs" && setting.Protocol != "ocs" {
 		setting.CourseNameField = "courseName"
 	}
 	if setting.OptionsFormat == "" {
@@ -228,6 +254,12 @@ func applyQuestionBankPresetDefaults(setting *ApiQueSetting) {
 		if setting.AnswerSplit == "" {
 			setting.AnswerSplit = preset.AnswerSplit
 		}
+		if len(setting.Headers) == 0 && len(preset.Headers) > 0 {
+			setting.Headers = make(map[string]string, len(preset.Headers))
+			for key, value := range preset.Headers {
+				setting.Headers[key] = value
+			}
+		}
 		return
 	}
 }
@@ -245,6 +277,29 @@ func queryCustomQuestionBank(setting ApiQueSetting, q QuestionBankQuestion, yato
 		return QuestionBankResult{}, err
 	}
 	answers := extractAnswersWithFallback(raw, setting)
+	// Some OCS handlers declare one delimiter while the server returns another.
+	// Only reinterpret a multiple-choice string if every piece matches an option.
+	if canonicalQuestionKind(q.Type) == "multiple" && len(answers) == 1 && strings.Contains(answers[0], "#") {
+		options := normalizedOptionMap(q)
+		known := make(map[string]bool, len(options)*3)
+		for key, value := range options {
+			known[key], known[value], known[key+"."+value] = true, true, true
+		}
+		if !known[answers[0]] {
+			for _, sep := range []string{"#!#", "###", "#"} {
+				parts := strings.Split(answers[0], sep)
+				valid := len(parts) > 1
+				for i := range parts {
+					parts[i] = strings.TrimSpace(parts[i])
+					valid = valid && known[parts[i]]
+				}
+				if valid {
+					answers = parts
+					break
+				}
+			}
+		}
+	}
 	if len(answers) == 0 {
 		return QuestionBankResult{Raw: raw}, questionBankParseError(raw)
 	}
@@ -253,18 +308,75 @@ func queryCustomQuestionBank(setting ApiQueSetting, q QuestionBankQuestion, yato
 
 func buildQuestionBankPayload(setting ApiQueSetting, q QuestionBankQuestion) map[string]any {
 	payload := map[string]any{}
+	if strings.EqualFold(setting.Protocol, "ocs") {
+		for key, value := range setting.ExtraFields {
+			key = strings.TrimSpace(key)
+			if key != "" && !strings.EqualFold(key, "token") {
+				payload[key] = value
+			}
+		}
+		if hasOCSExtensionFields(setting.ExtraFields) {
+			payload["ocs_type"] = ocsQuestionType(q.Type)
+			payload["ocs_options"] = strings.Join(optionValuesFromMap(normalizedOptionMap(q)), "\n")
+			if _, ok := payload["images"]; !ok {
+				payload["images"] = []string{}
+			}
+			if _, ok := payload["suggestion_title"]; !ok {
+				payload["suggestion_title"] = ""
+			}
+			if _, ok := payload["suggestion_options"]; !ok {
+				payload["suggestion_options"] = ""
+			}
+		}
+	}
 	setPayloadField(payload, setting.QuestionField, q.Content)
-	setPayloadField(payload, setting.TypeField, mappedQuestionType(setting, q.Type))
+	protocol := strings.ToLower(setting.Protocol)
+	omitShortType := canonicalQuestionKind(q.Type) == "short" &&
+		protocol == "ocs" &&
+		!hasQuestionTypeMapping(setting.TypeMap, "short")
+	if !omitShortType {
+		setPayloadField(payload, setting.TypeField, mappedQuestionType(setting, q.Type))
+	}
 	setPayloadField(payload, setting.OptionsField, formattedOptions(setting, q))
 	if setting.CourseNameField != "" && q.CourseName != "" {
 		setPayloadField(payload, setting.CourseNameField, q.CourseName)
 	}
-	if strings.EqualFold(setting.Protocol, "wanjuan") || strings.EqualFold(setting.Protocol, "wanxiang") || strings.EqualFold(setting.Protocol, "axe") {
-		payload["answernum"] = "1"
-		payload["questionnum"] = "1"
-		payload["ai"] = "0"
-	}
 	return payload
+}
+
+func hasOCSExtensionFields(fields map[string]any) bool {
+	for key := range fields {
+		switch strings.ToLower(strings.TrimSpace(key)) {
+		case "from", "v", "ocs_type", "ocs_options", "images", "suggestion_title", "suggestion_options":
+			return true
+		}
+	}
+	return false
+}
+
+func hasQuestionTypeMapping(typeMap, kind string) bool {
+	for _, item := range strings.Split(typeMap, ",") {
+		parts := strings.SplitN(item, "=", 2)
+		if len(parts) == 2 && strings.TrimSpace(parts[0]) == kind {
+			return true
+		}
+	}
+	return false
+}
+
+func ocsQuestionType(t string) string {
+	switch canonicalQuestionKind(t) {
+	case "multiple":
+		return "multiple"
+	case "judge":
+		return "judgement"
+	case "fill":
+		return "completion"
+	case "short":
+		return "shortanswer"
+	default:
+		return "single"
+	}
 }
 
 func setPayloadField(payload map[string]any, field string, value any) {
@@ -286,7 +398,10 @@ func setPayloadField(payload map[string]any, field string, value any) {
 }
 
 func sendFlexibleQuestionBankRequest(setting ApiQueSetting, payload map[string]any) (string, error) {
-	headers := map[string]string{}
+	headers := make(map[string]string, len(setting.Headers)+1)
+	for key, value := range setting.Headers {
+		headers[key] = value
+	}
 	endpoint := setting.Url
 	applyAuth(setting, payload, &endpoint, headers)
 	var body io.Reader
@@ -462,6 +577,15 @@ func formattedOptions(setting ApiQueSetting, q QuestionBankQuestion) any {
 		return optionsMap
 	case "text":
 		return strings.Join(optionValuesFromMap(optionsMap), "\n")
+	case "ocs":
+		return strings.Join(optionValuesFromMap(optionsMap), "|")
+	case "json":
+		values := make([]string, 0, len(optionsMap))
+		for _, key := range sortedKeys(optionsMap) {
+			values = append(values, optionsMap[key])
+		}
+		data, _ := json.Marshal(values)
+		return string(data)
 	case "values":
 		values := make([]string, 0, len(optionsMap))
 		keys := sortedKeys(optionsMap)

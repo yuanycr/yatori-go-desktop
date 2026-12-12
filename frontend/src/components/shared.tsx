@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { api, onTaskLog } from '../lib/api'
 
 interface AnyResult<T = unknown> { ok: boolean; data?: T; error?: string }
@@ -35,9 +36,9 @@ export function useLogStream(uid: string) {
 }
 
 export function Confirm({ msg, onOk, onCancel }: { msg: string; onOk(): void; onCancel(): void }) {
-  return (
-    <div className="modal-overlay">
-      <div className="modal" style={{ minWidth: 340, maxWidth: 420 }}>
+  return createPortal((
+    <div className="modal-overlay confirm-modal-overlay">
+      <div className="modal confirm-modal-sheet" style={{ minWidth: 340, maxWidth: 420 }}>
         <div className="modal-title">确认操作</div>
         <p style={{ color: 'var(--text2)', lineHeight: 1.6 }}>{msg}</p>
         <div className="modal-footer">
@@ -46,7 +47,7 @@ export function Confirm({ msg, onOk, onCancel }: { msg: string; onOk(): void; on
         </div>
       </div>
     </div>
-  )
+  ), document.body)
 }
 
 export function Spinner({ text = '加载中…' }: { text?: string }) {

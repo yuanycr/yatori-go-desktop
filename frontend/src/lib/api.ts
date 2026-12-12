@@ -8,6 +8,8 @@ export interface AppConfig {
     aiSetting:     { aiType:string; aiUrl:string; model:string; apiKey:string }
     apiQueSetting: {
       url:string; protocol?:string; token?:string; tokenParam?:string; authType?:string
+      extraFields?:Record<string, unknown>
+      headers?:Record<string, string>
       method?:string; contentType?:string; questionField?:string; typeField?:string
       optionsField?:string; courseNameField?:string; optionsFormat?:string; typeMap?:string
       answerPath?:string; answerSplit?:string

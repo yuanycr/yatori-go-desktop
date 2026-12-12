@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	CoreVersion      = "0.4.2"
+	CoreVersion      = "0.4.2-Beta0.1"
 	APISchemaVersion = 1
 	// Keep Android account-level concurrency identical to the desktop task manager.
 	desktopMaxConcurrentAccountTasks = 5
