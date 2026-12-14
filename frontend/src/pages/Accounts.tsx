@@ -142,7 +142,7 @@ export default function AccountsPage() {
 
   const handleSave = async () => {
     if (!editing) return
-    if (editing.accountType === 'YINGHUA' && !editing.url.trim()) {
+    if (['YINGHUA','CANGHUI'].includes(editing.accountType) && !editing.url.trim()) {
       setErr('英华平台必须填写学校入口地址（平台 URL）'); return
     }
     if (editing.accountType === 'ICVE' && !editing.uid && editing.password.trim().length <= 30) {
@@ -236,7 +236,7 @@ function AccountModal({ req, onChange, onSave, onClose, saving, error }: {
   const setCC = (k: keyof CoursesCustom, v: unknown) =>
     onChange({ ...req, coursesCustom: { ...req.coursesCustom, [k]: v } })
 
-  const urlLabel = req.accountType === 'YINGHUA' ? '平台 URL *（英华必填）' : '平台 URL'
+  const urlLabel = ['YINGHUA','CANGHUI'].includes(req.accountType) ? '学校入口 URL *' : req.accountType === 'ICVE' ? '课程所在入口' : '平台 URL'
   const urlPlaceholder = req.accountType === 'YINGHUA' ? '必填，如 https://xxx.yinghuaxuetang.com' : '部分平台必填'
   const pwdLabel = req.accountType === 'ICVE'
     ? (req.uid ? 'Cookie（留空保留原 Cookie）' : 'Cookie *')
@@ -288,8 +288,22 @@ function AccountModal({ req, onChange, onSave, onClose, saving, error }: {
             </FormGroup>
             <FormGroup label={urlLabel}>
               <input className="form-input" value={req.url}
+                list={req.accountType === 'ICVE' ? 'icve-course-portals' : undefined}
                 placeholder={urlPlaceholder}
                 onChange={e => set('url', e.target.value)} />
+              {req.accountType === 'ICVE' && <datalist id="icve-course-portals">
+                <option value="https://zjy2.icve.com.cn/study/v2/course">职教云</option>
+                <option value="https://zyk.icve.com.cn/">资源库</option>
+              </datalist>}
+              {req.accountType === 'ICVE' && req.url && (
+                <div className="hint" style={{ marginTop: 4 }}>
+                  识别入口：{/zjy2\.icve\.com\.cn/i.test(req.url)
+                    ? '职教云（SPOC）'
+                    : /zyk\.icve\.com\.cn/i.test(req.url)
+                      ? '资源库（ZYK）'
+                      : '未识别，请从下拉中选择'}
+                </div>
+              )}
             </FormGroup>
             <FormGroup label="账号 *">
               <input className="form-input" value={req.account}

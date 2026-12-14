@@ -1,10 +1,10 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { api } from '../lib/api'
 import type { CourseVO, AccountVO } from '../lib/api'
 import { Spinner, EmptyState } from '../components/shared'
 import AnimatedSelect from '../components/AnimatedSelect'
 
-const SUPPORTED = new Set(['XUEXITONG', 'YINGHUA', 'HQKJ', 'WELEARN', 'ICVE'])
+const SUPPORTED = new Set(['XUEXITONG', 'YINGHUA', 'CANGHUI', 'HQKJ', 'WELEARN', 'ICVE'])
 
 function isCourseComplete(c: CourseVO): boolean {
   if (c.jobCount > 0 && c.jobFinishCount >= c.jobCount) return true
@@ -12,6 +12,7 @@ function isCourseComplete(c: CourseVO): boolean {
 }
 
 function getCourseTaskText(c: CourseVO): string {
+  if (c.key?.startsWith('spoc:')) return '—'
   if (c.platform === 'ICVE') {
     if (c.jobCount > 0) return `${c.jobFinishCount}/${c.jobCount}`
     return '课程已获取，任务点待同步'
@@ -23,6 +24,7 @@ function getCourseTaskText(c: CourseVO): string {
 }
 
 function getCourseProgressText(c: CourseVO): string {
+  if (c.key?.startsWith('spoc:')) return c.hasProgress ? `${c.jobRate}%` : c.rawStatusText
   if (c.platform === 'ICVE' && c.jobCount === 0) {
     return c.rawStatusText ? '待同步' : '暂无进度'
   }
@@ -37,6 +39,9 @@ export default function CoursesPage() {
   const [err, setErr] = useState('')
   const [search, setSearch] = useState('')
   const [onlyIncomplete, setOnlyIncomplete] = useState(false)
+  const requestId = useRef(0)
+  const lastRates = useRef(new Map<string, number>())
+  const [previousRates, setPreviousRates] = useState(new Map<string, number>())
 
   useEffect(() => {
     api.listAccounts().then(r => { if (r.ok) setAccounts(r.data ?? []) })
@@ -47,14 +52,20 @@ export default function CoursesPage() {
   const supported = selectedAccount ? SUPPORTED.has(selectedAccount.accountType) : false
 
   const load = async () => {
-    if (!selectedUid || loading) return
+    if (!selectedUid || !supported || loading) return
+    const id = ++requestId.current
     setLoading(true); setErr('')
     try {
       const r = await api.getCourses(selectedUid).catch(e => ({ ok: false, data: [] as CourseVO[], error: String(e) }))
-      if (r.ok) setCourses(r.data ?? [])
-      else setErr(r.error ?? '请求失败')
+      if (id !== requestId.current) return
+      if (r.ok) {
+        const rows = r.data ?? []
+        setPreviousRates(lastRates.current)
+        lastRates.current = new Map(rows.filter(c => c.platform === 'ICVE' && c.key && c.hasProgress).map(c => [c.key, c.jobRate]))
+        setCourses(rows)
+      } else { setCourses([]); setErr(r.error ?? '请求失败') }
     } finally {
-      setLoading(false)
+      if (id === requestId.current) setLoading(false)
     }
   }
 
@@ -78,10 +89,10 @@ export default function CoursesPage() {
                 label: `[${a.accountType}] ${a.remarkName || a.account}`,
               }))}
               placeholder="请选择账号"
-              onChange={v => { setUid(String(v)); setCourses([]); setErr('') }}
+              onChange={v => { ++requestId.current; lastRates.current = new Map(); setPreviousRates(new Map()); setLoading(false); setUid(String(v)); setCourses([]); setErr('') }}
             />
           </div>
-          <button className="btn btn-primary" onClick={load} disabled={loading || !selectedUid}>
+          <button className="btn btn-primary" onClick={load} disabled={loading || !supported}>
             {loading ? '加载中…' : '刷新课程进度'}
           </button>
           {courses.length > 0 && (
@@ -141,12 +152,14 @@ export default function CoursesPage() {
             <tbody>
               {filtered.map((c, i) => (
                 <tr key={c.key || c.courseId || i}>
-                  <td><span className="badge badge-config" style={{ fontSize: 10 }}>{c.platform || '—'}</span></td>
+                  <td><span className="badge badge-config" style={{ fontSize: 10 }}>{c.platform || '—'}{c.entry ? ' · ' + c.entry : ''}</span></td>
                   <td style={{ fontWeight: 500 }}>{c.courseName || '—'}</td>
                   <td className="text-muted">{c.courseTeacher || '—'}</td>
                   <td className="text-muted">{getCourseTaskText(c)}</td>
                   <td>
-                    {isCourseComplete(c)
+                    {c.key?.startsWith('spoc:')
+                      ? <span className="badge badge-config">职教云</span>
+                      : isCourseComplete(c)
                       ? <span className="badge badge-stopped">已完成</span>
                       : !c.isStart
                       ? <span className="badge badge-stopped">未开课</span>
@@ -178,6 +191,9 @@ export default function CoursesPage() {
                         </span>
                       </div>
                     ) : <span className="text-muted text-sm">暂无进度</span>}
+                    {c.platform === 'ICVE' && c.hasProgress && previousRates.has(c.key) &&
+                      <div className="text-muted text-sm">{previousRates.get(c.key) === c.jobRate
+                        ? '与上次读取相同' : `上次 ${previousRates.get(c.key)}% → 本次 ${c.jobRate}%`}</div>}
                   </td>
                   <td className="text-muted text-sm">{c.courseId || '—'}</td>
                 </tr>

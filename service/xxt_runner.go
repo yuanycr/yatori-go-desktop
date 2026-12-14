@@ -214,9 +214,27 @@ func sleepCtx(ctx context.Context, d time.Duration) {
 // formatXXTLog 生成标准学习通日志行，格式：
 // [时间] [平台][账号] 【课程】【任务点】【资源/标题】消息
 func formatXXTLog(platform, account, course, taskPoint, item, message string) string {
-	return fmt.Sprintf("[%s] [%s][%s] 【%s】【%s】【%s】%s",
-		time.Now().Format("2006-01-02 15:04:05"),
-		platform, account, course, taskPoint, item, message)
+	var tags strings.Builder
+	for _, value := range []string{course, taskPoint, item} {
+		if value = strings.TrimSpace(value); value != "" {
+			fmt.Fprintf(&tags, "【%s】", value)
+		}
+	}
+	return fmt.Sprintf("[%s] [%s][%s] %s%s", time.Now().Format("2006-01-02 15:04:05"), platform, account, tags.String(), message)
+}
+
+// Summarize only recognized receipts; never publish the raw platform payload.
+func workReceiptLog(raw string) string {
+	if xxtSubmitResponseFailed(raw) {
+		return "保存未确认"
+	}
+	var receipt struct {
+		Status *bool `json:"status"`
+	}
+	if json.Unmarshal([]byte(raw), &receipt) == nil && receipt.Status != nil && *receipt.Status {
+		return "平台已确认保存"
+	}
+	return "已收到响应，保存状态未知"
 }
 
 // formatTaskPoint 将 KnowledgeItem 的 Label+Name 组合为任务点标签
@@ -862,27 +880,32 @@ func safeWorkAction(ctx context.Context, setting consoleConfig.Setting,
 			xlog("拉取作业题目失败: " + err.Error())
 			return
 		}
-		xlog(fmt.Sprintf("正在回答第 %d 题", i+1))
+		xlog(answerQuestionHeader(i+1, question.Question.Type, question.Question.Content, user.CoursesCustom.AutoExam, setting))
+		qlog := func(msg string) { xlog(fmt.Sprintf("第 %d 题｜%s", i+1, msg)) }
 		switch user.CoursesCustom.AutoExam {
 		case 1:
 			if err3 := question.WriteQuestionForAIAction(cache, setting.AiSetting.AiUrl,
 				setting.AiSetting.Model, setting.AiSetting.AiType, setting.AiSetting.APIKEY); err3 != nil {
-				xlog("AI回答作业失败: " + err3.Error())
+				qlog("AI回答作业失败，未取得返回答案：" + cleanAnswerText(err3.Error()))
+			} else {
+				qlog("核心解析答案：" + logAnswerValues(question.Question.Answers))
 			}
 		case 2:
-			answerExternalWorkQuestion(setting, &question, course.CourseName, xlog)
+			answerExternalWorkQuestion(setting, &question, course.CourseName, qlog)
 		case 3:
 			if err3 := question.WriteQuestionForXXTAIAction(cache, question.ClassId, question.CourseId, question.Cpi); err3 != nil {
-				xlog("内置AI回答作业失败: " + err3.Error())
+				qlog("内置AI回答作业失败，未取得返回答案：" + cleanAnswerText(err3.Error()))
+			} else {
+				qlog("核心解析答案：" + logAnswerValues(question.Question.Answers))
 			}
 		}
 		isLast := work.QuestionTotal == i+1
 		shouldSubmit := isLast && (user.CoursesCustom.ExamAutoSubmit == 1 || user.CoursesCustom.ExamAutoSubmit == 2)
 		result, err := question.SubmitWorkAnswerAction(cache, shouldSubmit)
 		if err != nil {
-			xlog("作业提交失败: " + err.Error())
+			xlog(fmt.Sprintf("第 %d 题作业请求失败：%s；服务器返回：%s", i+1, receiptText(err.Error()), receiptForLog(result)))
 		} else {
-			xlog(fmt.Sprintf("第 %d 题提交成功: %s", i+1, result))
+			xlog(fmt.Sprintf("第 %d 题：%s；服务器返回：%s", i+1, workReceiptLog(result), receiptForLog(result)))
 		}
 		for retry := 1; retry <= xxtSubmitMaxRetries && (err != nil || xxtSubmitResponseFailed(result)); retry++ {
 			if ctx.Err() != nil {
@@ -901,9 +924,9 @@ func safeWorkAction(ctx context.Context, setting consoleConfig.Setting,
 			question = fresh
 			result, err = question.SubmitWorkAnswerAction(cache, shouldSubmit)
 			if err != nil {
-				xlog(fmt.Sprintf("第 %d 次作业提交重试失败：%s", retry, err.Error()))
+				xlog(fmt.Sprintf("第 %d 题（第 %d 次重试）请求失败：%s；服务器返回：%s", i+1, retry, receiptText(err.Error()), receiptForLog(result)))
 			} else {
-				xlog(fmt.Sprintf("第 %d 次作业提交重试返回：%s", retry, result))
+				xlog(fmt.Sprintf("第 %d 题（第 %d 次重试）：%s；服务器返回：%s", i+1, retry, workReceiptLog(result), receiptForLog(result)))
 			}
 		}
 	}
@@ -917,6 +940,8 @@ func safeExamAction(ctx context.Context, setting consoleConfig.Setting,
 		emit("%s", formatXXTLog("学习通", cache.Name, course.CourseName, "", exam.Name, msg))
 	}
 	xlog(fmt.Sprintf("开始考试（共 %d 题）", exam.QuestionTotal))
+	confirmed := 0
+	handedIn := false
 	for i := range exam.QuestionTotal {
 		if ctx.Err() != nil {
 			return
@@ -926,29 +951,37 @@ func safeExamAction(ctx context.Context, setting consoleConfig.Setting,
 			xlog("拉取考试题目失败: " + err.Error())
 			return
 		}
-		xlog(fmt.Sprintf("正在回答第 %d/%d 题", i+1, exam.QuestionTotal))
+		xlog(answerQuestionHeader(i+1, question.Question.Type, question.Question.Content, user.CoursesCustom.AutoExam, setting))
+		qlog := func(msg string) { xlog(fmt.Sprintf("第 %d 题｜%s", i+1, msg)) }
 		switch user.CoursesCustom.AutoExam {
 		case 1:
 			if err3 := question.WriteQuestionForAIAction(cache, setting.AiSetting.AiUrl,
 				setting.AiSetting.Model, setting.AiSetting.AiType, setting.AiSetting.APIKEY); err3 != nil {
-				xlog("AI回答考试失败: " + err3.Error())
+				qlog("AI回答考试失败，未取得返回答案：" + cleanAnswerText(err3.Error()))
+			} else {
+				qlog("核心解析答案：" + logAnswerValues(question.Question.Answers))
 			}
 		case 2:
-			answerExternalExamQuestion(setting, &question, course.CourseName, xlog)
+			if !answerExternalExamQuestion(setting, &question, course.CourseName, qlog) {
+				xlog(fmt.Sprintf("第 %d 题未取得题库答案，未发送", i+1))
+				continue
+			}
 		case 3:
 			if err3 := question.WriteQuestionForXXTAIAction(cache, question.ClassId, question.CourseId, question.Cpi); err3 != nil {
-				xlog("内置AI回答考试失败: " + err3.Error())
+				qlog("内置AI回答考试失败，未取得返回答案：" + cleanAnswerText(err3.Error()))
+			} else {
+				qlog("核心解析答案：" + logAnswerValues(question.Question.Answers))
 			}
 		}
-		isLast := exam.QuestionTotal == i+1
-		shouldSubmit := isLast && (user.CoursesCustom.ExamAutoSubmit == 1 || user.CoursesCustom.ExamAutoSubmit == 2)
-		result, err := question.SubmitExamAnswerAction(cache, shouldSubmit)
-		if err != nil {
-			xlog("考试答案提交失败: " + err.Error())
-		} else {
-			xlog(fmt.Sprintf("第 %d 题提交: %s", i+1, result))
+		if !hasExamAnswer(question.Question.Answers) {
+			xlog(fmt.Sprintf("第 %d 题答案为空，未发送", i+1))
+			continue
 		}
-		for retry := 1; retry <= xxtSubmitMaxRetries && (err != nil || xxtSubmitResponseFailed(result)); retry++ {
+		isLast := exam.QuestionTotal == i+1
+		shouldSubmit := isLast && confirmed == i && (user.CoursesCustom.ExamAutoSubmit == 1 || user.CoursesCustom.ExamAutoSubmit == 2)
+		result, err := question.SubmitExamAnswerAction(cache, shouldSubmit)
+		receipt := readExamReceipt(result)
+		for retry := 1; retry <= xxtSubmitMaxRetries && !receipt.rejected && !shouldSubmit && (err != nil || xxtSubmitResponseFailed(result)); retry++ {
 			if ctx.Err() != nil {
 				return
 			}
@@ -969,17 +1002,38 @@ func safeExamAction(ctx context.Context, setting consoleConfig.Setting,
 				xlog(fmt.Sprintf("第 %d 次刷新考试题目失败：%s", retry, pullErr.Error()))
 				break
 			}
+			if fresh.QuestionId == "" || fresh.QuestionId != question.QuestionId {
+				xlog("刷新后题号不一致，停止重试")
+				break
+			}
 			copyExamQuestionAnswer(&fresh, question)
 			question = fresh
+			xlog(fmt.Sprintf("第 %d 题准备第 %d 次重试；上次服务器返回：%s", i+1, retry, receiptForLog(result)))
 			result, err = question.SubmitExamAnswerAction(cache, shouldSubmit)
-			if err != nil {
-				xlog(fmt.Sprintf("第 %d 次考试提交重试失败：%s", retry, err.Error()))
-			} else {
-				xlog(fmt.Sprintf("第 %d 次考试提交重试返回：%s", retry, result))
-			}
+			receipt = readExamReceipt(result)
 		}
+		var outcome string
+		switch {
+		case err != nil:
+			outcome = "请求出错，保存未确认：" + receiptText(err.Error())
+		case !receipt.accepted:
+			outcome = "平台未确认保存"
+		default:
+			if receipt.answered(question.QuestionId) {
+				confirmed++
+				outcome = "平台已返回本题答案"
+			} else {
+				outcome = "请求已受理，未收到本题的非空答案回执"
+			}
+			handedIn = shouldSubmit && receipt.final
+		}
+		xlog(fmt.Sprintf("第 %d 题：%s；服务器返回：%s", i+1, outcome, receiptForLog(result)))
 	}
-	xlog("考试完成")
+	outcome := "未确认交卷，请核对答题卡"
+	if handedIn {
+		outcome = "平台已确认交卷"
+	}
+	xlog(fmt.Sprintf("考试处理结束：%d/%d 题已收到答案确认；%s", confirmed, exam.QuestionTotal, outcome))
 }
 
 // hasAIConfig 判断 AI 答题是否配置完整
@@ -1630,10 +1684,10 @@ func hasExternalQuestionBank(setting consoleConfig.Setting) bool {
 func queryExternalQuestion(setting consoleConfig.Setting, q QuestionBankQuestion, pfx func(string)) []string {
 	qb := GetRuntimeQuestionBankSetting(setting.ApiQueSetting.Url)
 	result, err := QueryQuestionBank(qb, q)
+	if pfx != nil {
+		pfx(questionBankAnswerLog(qb, q, result.Answers, err))
+	}
 	if err != nil {
-		if pfx != nil {
-			pfx("外部题库获取答案失败: " + err.Error())
-		}
 		return nil
 	}
 	return result.Answers
@@ -1862,6 +1916,7 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 			}
 			return
 		}
+		pfx("外部 AI 返回答案：" + logAnswerValues(answers))
 		if len(answers) == 0 {
 			return
 		}
@@ -1880,8 +1935,11 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 		sleepCtx(ctx, time.Duration(rand.Intn(stopEnd-stopStart)+stopStart)*time.Second)
 	}
 
+	chapterNumber := 0
 	for i := range qa.Choice {
 		q := &qa.Choice[i]
+		chapterNumber++
+		pfx(answerQuestionHeader(chapterNumber, q.Type.String(), q.Text, user.CoursesCustom.AutoExam, setting))
 		gotAnswer := false
 		switch user.CoursesCustom.AutoExam {
 		case 1:
@@ -1907,6 +1965,7 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 			msg := xuexitong.AIProblemMessage(qa.Title, q.Type.String(), xuexitongApi.ExamTurn{XueXChoiceQue: *q})
 			answerQ(func() {
 				q.AnswerXXTAIGet(cache, qa.ClassId, qa.CourseId, qa.Cpi, msg)
+				pfx("内置 AI 处理后题目答案：" + logAnswerValues(q.Answers))
 				if len(q.Answers) > 0 {
 					answered++
 					gotAnswer = true
@@ -1928,6 +1987,8 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 	}
 	for i := range qa.Judge {
 		q := &qa.Judge[i]
+		chapterNumber++
+		pfx(answerQuestionHeader(chapterNumber, q.Type.String(), q.Text, user.CoursesCustom.AutoExam, setting))
 		gotAnswer := false
 		switch user.CoursesCustom.AutoExam {
 		case 1:
@@ -1953,6 +2014,7 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 			msg := xuexitong.AIProblemMessage(qa.Title, q.Type.String(), xuexitongApi.ExamTurn{XueXJudgeQue: *q})
 			answerQ(func() {
 				q.AnswerXXTAIGet(cache, qa.ClassId, qa.CourseId, qa.Cpi, msg)
+				pfx("内置 AI 处理后题目答案：" + logAnswerValues(q.Answers))
 				if len(q.Answers) > 0 {
 					answered++
 					gotAnswer = true
@@ -1974,6 +2036,8 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 	}
 	for i := range qa.Fill {
 		q := &qa.Fill[i]
+		chapterNumber++
+		pfx(answerQuestionHeader(chapterNumber, q.Type.String(), q.Text, user.CoursesCustom.AutoExam, setting))
 		switch user.CoursesCustom.AutoExam {
 		case 1:
 			msg := xuexitong.AIProblemMessage(qa.Title, q.Type.String(), xuexitongApi.ExamTurn{XueXFillQue: *q})
@@ -1992,6 +2056,7 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 			msg := xuexitong.AIProblemMessage(qa.Title, q.Type.String(), xuexitongApi.ExamTurn{XueXFillQue: *q})
 			answerQ(func() {
 				q.AnswerXXTAIGet(cache, qa.ClassId, qa.CourseId, qa.Cpi, msg)
+				pfx("内置 AI 处理后题目答案：" + logAnswerValues(q.OpFromAnswer))
 				if len(q.OpFromAnswer) > 0 {
 					answered++
 				}
@@ -2000,6 +2065,8 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 	}
 	for i := range qa.Short {
 		q := &qa.Short[i]
+		chapterNumber++
+		pfx(answerQuestionHeader(chapterNumber, q.Type.String(), q.Text, user.CoursesCustom.AutoExam, setting))
 		if q.OpFromAnswer == nil {
 			q.OpFromAnswer = make(map[string][]string)
 		}
@@ -2021,6 +2088,7 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 			msg := xuexitong.AIProblemMessage(qa.Title, q.Type.String(), xuexitongApi.ExamTurn{XueXShortQue: *q})
 			answerQ(func() {
 				q.AnswerXXTAIGet(cache, qa.ClassId, qa.CourseId, qa.Cpi, msg)
+				pfx("内置 AI 处理后题目答案：" + logMappedAnswers(q.OpFromAnswer))
 				if len(q.OpFromAnswer) > 0 {
 					answered++
 				}
@@ -2029,6 +2097,8 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 	}
 	for i := range qa.TermExplanation {
 		q := &qa.TermExplanation[i]
+		chapterNumber++
+		pfx(answerQuestionHeader(chapterNumber, q.Type.String(), q.Text, user.CoursesCustom.AutoExam, setting))
 		if q.OpFromAnswer == nil {
 			q.OpFromAnswer = make(map[string][]string)
 		}
@@ -2050,6 +2120,7 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 			msg := xuexitong.AIProblemMessage(qa.Title, q.Type.String(), xuexitongApi.ExamTurn{XueXTermExplanationQue: *q})
 			answerQ(func() {
 				q.AnswerXXTAIGet(cache, qa.ClassId, qa.CourseId, qa.Cpi, msg)
+				pfx("内置 AI 处理后题目答案：" + logMappedAnswers(q.OpFromAnswer))
 				if len(q.OpFromAnswer) > 0 {
 					answered++
 				}
@@ -2058,6 +2129,8 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 	}
 	for i := range qa.Essay {
 		q := &qa.Essay[i]
+		chapterNumber++
+		pfx(answerQuestionHeader(chapterNumber, q.Type.String(), q.Text, user.CoursesCustom.AutoExam, setting))
 		if q.OpFromAnswer == nil {
 			q.OpFromAnswer = make(map[string][]string)
 		}
@@ -2079,6 +2152,7 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 			msg := xuexitong.AIProblemMessage(qa.Title, q.Type.String(), xuexitongApi.ExamTurn{XueXEssayQue: *q})
 			answerQ(func() {
 				q.AnswerXXTAIGet(cache, qa.ClassId, qa.CourseId, qa.Cpi, msg)
+				pfx("内置 AI 处理后题目答案：" + logMappedAnswers(q.OpFromAnswer))
 				if len(q.OpFromAnswer) > 0 {
 					answered++
 				}
@@ -2087,6 +2161,8 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 	}
 	for i := range qa.Matching {
 		q := &qa.Matching[i]
+		chapterNumber++
+		pfx(answerQuestionHeader(chapterNumber, q.Type.String(), q.Text, user.CoursesCustom.AutoExam, setting))
 		switch user.CoursesCustom.AutoExam {
 		case 1:
 			msg := xuexitong.AIProblemMessage(qa.Title, q.Type.String(), xuexitongApi.ExamTurn{XueXMatchingQue: *q})
@@ -2107,6 +2183,7 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 			msg := xuexitong.AIProblemMessage(qa.Title, q.Type.String(), xuexitongApi.ExamTurn{XueXMatchingQue: *q})
 			answerQ(func() {
 				q.AnswerXXTAIGet(cache, qa.ClassId, qa.CourseId, qa.Cpi, msg)
+				pfx("内置 AI 处理后题目答案：" + logAnswerValues(q.Answers))
 				if len(q.Answers) > 0 {
 					answered++
 				}
@@ -2202,14 +2279,9 @@ func safeAnswerAIGet(userID, aiUrl, model string, aiType interface{}, msg interf
 		endpoint += "/chat/completions"
 	}
 
-	keyLen := len(apiKey)
-	keyPrefix := apiKey
-	if keyLen > 8 {
-		keyPrefix = apiKey[:8] + "..."
-	}
-	pfx(fmt.Sprintf("AI Key 长度：%d 前缀：%s 接口：%s model：%s", keyLen, keyPrefix, endpoint, model))
+	pfx(fmt.Sprintf("AI 接口：%s model：%s", logHost(endpoint), receiptText(model)))
 	if strings.Contains(apiKey, "/") || strings.HasPrefix(apiKey, "Qwen") || strings.HasPrefix(apiKey, "deepseek") {
-		pfx(fmt.Sprintf("API Key 字段疑似填成了模型名（前缀：%s），请检查全局设置 → API Key 字段", keyPrefix))
+		pfx("API Key 字段疑似填成了模型名，请检查全局设置 → API Key 字段")
 		return nil, fmt.Errorf("invalid_token")
 	}
 

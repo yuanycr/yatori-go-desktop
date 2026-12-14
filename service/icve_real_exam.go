@@ -130,14 +130,15 @@ type icveExamItem struct {
 }
 
 type icveStudentCourseItem struct {
-	Id             string `json:"id"`
-	CourseId       string `json:"courseId"`
-	CourseInfoId   string `json:"courseInfoId"`
-	CourseName     string `json:"courseName"`
-	Name           string `json:"name"`
-	CourseInfoName string `json:"courseInfoName"`
-	ProjectGroupId string `json:"projectGroupId"`
-	Status         string `json:"status"`
+	WeekStr, SchoolName, TeacherName string
+	Id                               string `json:"id"`
+	CourseId                         string `json:"courseId"`
+	CourseInfoId                     string `json:"courseInfoId"`
+	CourseName                       string `json:"courseName"`
+	Name                             string `json:"name"`
+	CourseInfoName                   string `json:"courseInfoName"`
+	ProjectGroupId                   string `json:"projectGroupId"`
+	Status                           string `json:"status"`
 }
 
 func (c icveStudentCourseItem) displayName() string {
@@ -507,6 +508,10 @@ func icveParseListExamDirect(raw string) ([]icveExamItem, bool) {
 }
 
 func icveFetchStudentCourses(cache *icveApi.IcveUserCache) ([]icveStudentCourseItem, error) {
+	return collectICVEStudentCourses(func(address string) (string, error) { return fetchICVECatalogPage(cache, address) })
+}
+
+func collectICVEStudentCourses(get func(string) (string, error)) ([]icveStudentCourseItem, error) {
 	endpoints := []string{
 		"/teacher/courseList/myCourseList",
 		"/teacher/courseInfoStudent/myCourseList",
@@ -514,6 +519,7 @@ func icveFetchStudentCourses(cache *icveApi.IcveUserCache) ([]icveStudentCourseI
 	flags := []string{"1", "0", "2", "3"}
 	seen := map[string]bool{}
 	var all []icveStudentCourseItem
+	var firstErr error
 	for _, ep := range endpoints {
 		for _, flag := range flags {
 			q := url.Values{}
@@ -521,18 +527,20 @@ func icveFetchStudentCourses(cache *icveApi.IcveUserCache) ([]icveStudentCourseI
 			q.Set("pageNum", "1")
 			q.Set("flag", flag)
 			reqURL := icveBase + ep + "?" + q.Encode()
-			raw, err := icveRetry(func() (string, error) {
-				return icveGET(cache, reqURL, 10*time.Second)
-			})
+			items, err := readResourceCoursePages(reqURL, get)
+			if err != nil && len(items) > 0 {
+				return nil, fmt.Errorf("资源库课程目录不完整（%s flag=%s）：%w", ep, flag, err)
+			}
 			if err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("%s flag=%s：%w", ep, flag, err)
+				}
 				icveDebugLog("[ICVE][课程候选] 来源=%s flag=%s 失败: %s", ep, flag, err)
+			}
+			if err != nil && len(items) == 0 {
 				continue
 			}
-			items, err := icveParseGenericList(raw, func(b []byte) ([]icveStudentCourseItem, error) {
-				var v []icveStudentCourseItem
-				return v, json.Unmarshal(b, &v)
-			})
-			if err != nil || len(items) == 0 {
+			if len(items) == 0 {
 				icveDebugLog("[ICVE][课程候选] 来源=%s flag=%s 数量=0", ep, flag)
 				continue
 			}
@@ -548,6 +556,9 @@ func icveFetchStudentCourses(cache *icveApi.IcveUserCache) ([]icveStudentCourseI
 				all = append(all, item)
 			}
 		}
+	}
+	if len(all) == 0 && firstErr != nil {
+		return nil, fmt.Errorf("未能确认课程列表：%w", firstErr)
 	}
 	return all, nil
 }

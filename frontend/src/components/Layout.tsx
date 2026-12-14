@@ -6,6 +6,7 @@ import {
 import { api, type UpdateInfo, type XXTExamCodeRequest } from '../lib/api'
 import { autoCheckForUpdates } from '../lib/update'
 import { applyTheme } from '../lib/theme'
+import { EventsEmit, WindowSetBackgroundColour } from '../../wailsjs/runtime/runtime'
 import { PROJECT_RELEASES_URL } from '../lib/version'
 import { fetchAnnouncement, isAnnouncementRead, type AnnouncementData } from '../lib/announcement'
 import AnnouncementModal from './AnnouncementModal'
@@ -32,10 +33,17 @@ export default function Layout() {
   const [examCodeError, setExamCodeError] = useState('')
 
   useEffect(() => {
-    applyTheme(localStorage.getItem('yatori-theme') || 'dark')
+    let disposed = false
     api.getConfig().then(r => {
-      if (r.ok) applyTheme(r.data.setting.basicSetting.theme || 'dark')
-    }).catch(() => applyTheme(localStorage.getItem('yatori-theme') || 'dark'))
+      if (!disposed && r.ok) applyTheme(r.data.setting.basicSetting.theme || 'dark')
+    }).catch(() => { /* Keep the cached theme when config is unavailable. */ }).finally(() => {
+      if (disposed || !('runtime' in window)) return
+      const rgb = getComputedStyle(document.documentElement).backgroundColor.match(/\d+/g)
+      if (rgb) WindowSetBackgroundColour(Number(rgb[0]), Number(rgb[1]), Number(rgb[2]), 255)
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!disposed) EventsEmit('desktop:first-frame')
+      }))
+    })
     autoCheckForUpdates().then(info => {
       if (info) setUpdateInfo(info)
     })
@@ -47,7 +55,10 @@ export default function Layout() {
     const handleOpenAnnouncement = () => openAnnouncement(false)
     openAnnouncement(true)
     window.addEventListener('yatori:open-announcement', handleOpenAnnouncement)
-    return () => window.removeEventListener('yatori:open-announcement', handleOpenAnnouncement)
+    return () => {
+      disposed = true
+      window.removeEventListener('yatori:open-announcement', handleOpenAnnouncement)
+    }
   }, [])
 
   useEffect(() => {

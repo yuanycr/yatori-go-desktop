@@ -30,10 +30,10 @@ func initPlatformLogs() {
 			for scanner.Scan() {
 				line := ansi.ReplaceAllString(scanner.Text(), "")
 				state.Lock()
-				state.logs = appendLimited(state.logs, line)
+				clean := state.hub.Push(line)
 				for uid, task := range state.tasks {
 					if task.State == "running" && task.Account != "" && strings.Contains(line, "["+task.Account+"]") {
-						task.LastLog = line
+						task.LastLog = clean
 						state.tasks[uid] = task
 					}
 				}

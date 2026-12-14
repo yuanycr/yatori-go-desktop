@@ -59,6 +59,9 @@ func icveCallWithTimeout[T any](timeout time.Duration, fn func() (T, error)) (ou
 
 func getICVECourses(po AccountPO) ([]CourseVO, error) {
 	cookie := strings.TrimSpace(DecodePassword(po.PasswordEnc))
+	if isSPOCPortal(po.URL) {
+		return getSPOCCourses(cookie)
+	}
 	if cookie == "" || len(cookie) <= 30 {
 		return nil, fmt.Errorf("智慧职教只支持 Cookie 登录，请先在账号管理中填写或自动获取完整 Cookie")
 	}
@@ -74,7 +77,7 @@ func getICVECourses(po AccountPO) ([]CourseVO, error) {
 	}
 
 	list, err := icveCallWithTimeout(15*time.Second, func() ([]icveAction.IcveCourse, error) {
-		return icveAction.PullZYKCourseAction(cache)
+		return readICVECatalog(cache)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("拉取课程失败: %w", err)
@@ -196,6 +199,7 @@ func baseICVECourseVO(c icveAction.IcveCourse) CourseVO {
 	}
 	return CourseVO{
 		Platform:      "ICVE",
+		Entry:         "ZYK",
 		Key:           c.Id,
 		CourseID:      c.CourseId,
 		CourseName:    c.CourseName,
@@ -377,7 +381,7 @@ func icveGET(cache *icveApi.IcveUserCache, urlStr string, timeout time.Duration)
 		return "", err
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", fmt.Errorf("HTTP %d: %s", res.StatusCode, string(body))
+		return "", fmt.Errorf("HTTP %d", res.StatusCode)
 	}
 	return string(body), nil
 }

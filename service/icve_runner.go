@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -20,10 +21,18 @@ func nonEmptyErr(err error) string {
 	return err.Error()
 }
 
+func formatSPOCLog(account, course, node, message string) string {
+	return formatICVEEntryLog("ICVE-SPOC", account, course, node, message)
+}
+
 func formatICVELog(account, course, node, message string) string {
+	return formatICVEEntryLog("ICVE-ZYK", account, course, node, message)
+}
+
+func formatICVEEntryLog(entry, account, course, node, message string) string {
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("[%s] [ICVE][%s] ",
-		time.Now().Format("2006-01-02 15:04:05"), account))
+	b.WriteString(fmt.Sprintf("[%s] [%s][%s] ",
+		time.Now().Format("2006-01-02 15:04:05"), entry, account))
 	for _, part := range []string{course, node} {
 		if strings.TrimSpace(part) != "" {
 			b.WriteString("【")
@@ -35,7 +44,10 @@ func formatICVELog(account, course, node, message string) string {
 	return b.String()
 }
 
-func RunIcveSafe(setting consoleConfig.Setting, user consoleConfig.User, randomAnswerOnFail int, submitThresholdPercent int, emit emitFn) {
+func RunIcveSafe(setting consoleConfig.Setting, user consoleConfig.User, randomAnswerOnFail int, submitThresholdPercent int, emit emitFn) error {
+	if isSPOCPortal(user.URL) {
+		return SyncSPOCProgress(context.Background(), user, emit)
+	}
 	if emit == nil {
 		emit = func(string, ...interface{}) {}
 	}
@@ -45,32 +57,22 @@ func RunIcveSafe(setting consoleConfig.Setting, user consoleConfig.User, randomA
 	cookie := strings.TrimSpace(user.Password)
 	emit("%s", formatICVELog(account, "", "", "开始 Cookie 登录"))
 	if cookie == "" || len(cookie) <= 30 {
-		emit("%s", formatICVELog(account, "", "", "Cookie 为空或长度过短：智慧职教目前只支持 Cookie 登录，请把浏览器复制的完整 Cookie 填到密码/Cookie 字段"))
-		return
+		return fmt.Errorf("智慧职教 Cookie 为空或不完整")
 	}
 	cache := &icveApi.IcveUserCache{Account: account, Password: cookie}
 	if _, err := icveRetry(func() (struct{}, error) {
 		return struct{}{}, icveAction.IcveCookieLogin(cache)
 	}); err != nil {
-		emit("%s", formatICVELog(account, "", "", "Cookie 登录失败："+nonEmptyErr(err)))
-		return
+		return fmt.Errorf("智慧职教 Cookie 登录失败，请核对网页登录状态")
 	}
 	emit("%s", formatICVELog(account, "", "", "Cookie 登录成功，开始刷课"))
 
-	courses, err := icveRetry(func() ([]icveAction.IcveCourse, error) {
-		return icveAction.PullZYKCourseAction(cache)
-	})
+	courses, err := readICVECatalog(cache)
 	if err != nil {
-		emit("%s", formatICVELog(account, "", "", "拉取课程失败："+nonEmptyErr(err)))
-		return
+		return fmt.Errorf("拉取课程失败：%w", err)
 	}
-	if merged, n, err := icveMergeWebCourses(cache, courses); err == nil {
-		if n > 0 {
-			emit("%s", formatICVELog(account, "", "", fmt.Sprintf("已补充网页课程：%d 门（含已修课程）", n)))
-		}
-		courses = merged
-	} else {
-		emit("%s", formatICVELog(account, "", "", "补充网页课程失败，沿用核心库课程："+nonEmptyErr(err)))
+	if len(courses) == 0 {
+		return fmt.Errorf("资源库课程列表为空，未执行任何任务。请用同一账号核对资源库“我的课程”，职教云和 MOOC 不在本入口")
 	}
 	emit("%s", formatICVELog(account, "", "", fmt.Sprintf("已拉取课程总数：%d", len(courses))))
 
@@ -88,8 +90,13 @@ func RunIcveSafe(setting consoleConfig.Setting, user consoleConfig.User, randomA
 	if len(courses) > 0 && handledCourses == 0 {
 		cc := user.CoursesCustom
 		emit("%s", formatICVELog(account, "", "", fmt.Sprintf("未处理任何课程：请检查账号管理里的包含课程/排除课程设置。include=%v exclude=%v", cc.IncludeCourses, cc.ExcludeCourses)))
+		return fmt.Errorf("资源库课程全部被筛选，没有执行任务")
 	}
-	emit("%s", formatICVELog(account, "", "", fmt.Sprintf("任务完成：任务点 %d，提交成功 %d，失败 %d", totalNodes, submitted, failed)))
+	emit("%s", formatICVELog(account, "", "", fmt.Sprintf("资源记录：任务点 %d，平台受理 %d，失败 %d", totalNodes, submitted, failed)))
+	if failed > 0 {
+		return fmt.Errorf("资源库有 %d 项未获确认，详见逐项日志", failed)
+	}
+	return nil
 }
 
 func shouldSkipICVECourse(user consoleConfig.User, courseName string) bool {
@@ -195,13 +202,13 @@ func runICVECourse(setting consoleConfig.Setting, user consoleConfig.User, cache
 					continue
 				}
 				*submitted++
-				emit("%s", formatICVELog(account, course.CourseName, node.Name, "学习记录提交成功（"+kind+"）"))
+				emit("%s", formatICVELog(account, course.CourseName, node.Name, "平台已受理学习记录（"+kind+"）；最终进度以刷新结果为准"))
 			}
 		}
 	}
 	// 真实作业/考试系统（与资源库任务点学习记录独立）
 	runICVERealExamWork(setting, user, cache, course, randomAnswerOnFail, submitThresholdPercent, emit)
-	emit("%s", formatICVELog(account, course.CourseName, "", "课程学习完毕"))
+	emit("%s", formatICVELog(account, course.CourseName, "", "本课程检查结束"))
 }
 
 func shouldHandleICVENode(user consoleConfig.User, node icveAction.IcveCourseNode) bool {
@@ -354,10 +361,27 @@ func submitICVENode(cache *icveApi.IcveUserCache, node *icveAction.IcveCourseNod
 	if total <= 0 {
 		total = 1
 	}
-	_, err = icveRetry(func() (string, error) {
+	body, err := icveRetry(func() (string, error) {
 		return cache.SubmitZYKStudyTimeApi(node.CourseInfoId, "", node.ParentId, total, node.Id, cache.UserId, total, total, total, 3, nil)
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return validateICVEStudyReceipt(body)
+}
+
+func validateICVEStudyReceipt(body string) error {
+	var receipt struct {
+		Code    json.Number
+		Success *bool
+	}
+	if err := json.Unmarshal([]byte(body), &receipt); err != nil || receipt.Code == "" {
+		return fmt.Errorf("未取得可识别的平台回执，不能确认保存")
+	}
+	if receipt.Code.String() != "200" || receipt.Success != nil && !*receipt.Success {
+		return fmt.Errorf("平台未确认学习记录（code=%s）", receipt.Code)
+	}
+	return nil
 }
 
 func resolveICVENodeTotal(cache *icveApi.IcveUserCache, node *icveAction.IcveCourseNode) (int, error) {

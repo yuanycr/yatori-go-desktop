@@ -3,18 +3,21 @@ package service
 import "fmt"
 
 type CourseVO struct {
-	Platform       string  `json:"platform"`
-	Key            string  `json:"key"`
-	CourseID       string  `json:"courseId"`
-	CourseName     string  `json:"courseName"`
-	CourseTeacher  string  `json:"courseTeacher"`
-	JobFinishCount int     `json:"jobFinishCount"`
-	JobCount       int     `json:"jobCount"`
-	JobRate        float64 `json:"jobRate"`
-	HasProgress    bool    `json:"hasProgress"`
-	State          int     `json:"state"`
-	IsStart        bool    `json:"isStart"`
-	RawStatusText  string  `json:"rawStatusText,omitempty"`
+	spocInfoID, spocClassID     string
+	spocAttribute, spocCriteria string
+	Platform                    string  `json:"platform"`
+	Entry                       string  `json:"entry"`
+	Key                         string  `json:"key"`
+	CourseID                    string  `json:"courseId"`
+	CourseName                  string  `json:"courseName"`
+	CourseTeacher               string  `json:"courseTeacher"`
+	JobFinishCount              int     `json:"jobFinishCount"`
+	JobCount                    int     `json:"jobCount"`
+	JobRate                     float64 `json:"jobRate"`
+	HasProgress                 bool    `json:"hasProgress"`
+	State                       int     `json:"state"`
+	IsStart                     bool    `json:"isStart"`
+	RawStatusText               string  `json:"rawStatusText,omitempty"`
 }
 
 func GetCourses(uid string) (vos []CourseVO, retErr error) {
@@ -36,7 +39,7 @@ func GetCourses(uid string) (vos []CourseVO, retErr error) {
 	switch po.AccountType {
 	case "XUEXITONG":
 		return getXueXiTongCourses(po)
-	case "YINGHUA":
+	case "YINGHUA", "CANGHUI":
 		return getYingHuaCourses(po)
 	case "HQKJ":
 		return getHqkjCourses(po)

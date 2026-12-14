@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +24,7 @@ import (
 )
 
 const (
-	CoreVersion      = "0.4.2-Beta0.1"
+	CoreVersion      = "0.4.3-Beta0.1"
 	APISchemaVersion = 1
 	// Keep Android account-level concurrency identical to the desktop task manager.
 	desktopMaxConcurrentAccountTasks = 5
@@ -33,7 +34,7 @@ var state = struct {
 	sync.Mutex
 	dataDir    string
 	configPath string
-	logs       []string
+	hub        *service.LogHub
 	tasks      map[string]taskStatus
 	cancels    map[string]context.CancelFunc
 	timers     map[string]*time.Timer
@@ -41,6 +42,7 @@ var state = struct {
 	taskGen    map[string]uint64
 	maxWorkers int
 }{
+	hub:        service.NewLogHub(),
 	tasks:      map[string]taskStatus{},
 	cancels:    map[string]context.CancelFunc{},
 	timers:     map[string]*time.Timer{},
@@ -112,10 +114,15 @@ func Init(dataDir string) string {
 	}
 
 	state.Lock()
+	if state.dataDir != "" && state.dataDir != dataDir {
+		_ = state.hub.Close()
+		state.hub = service.NewLogHub()
+	}
 	state.dataDir = dataDir
 	state.configPath = configPath
 	state.maxWorkers = cfg.Setting.BasicSetting.MaxWorkers
-	state.logs = appendLimited(state.logs, logLine("system", "Go Mobile Core initialized"))
+	configureLogsLocked(cfg)
+	state.hub.Push(logLine("system", "Go Mobile Core initialized｜逐题日志 v2"))
 	state.Unlock()
 
 	initPlatformLogs()
@@ -170,6 +177,7 @@ func SaveConfigJSON(configJSON string) string {
 	}
 	state.Lock()
 	state.maxWorkers = cfg.Setting.BasicSetting.MaxWorkers
+	configureLogsLocked(cfg)
 	state.Unlock()
 	pushLog("system", "config saved")
 	return ok("ok")
@@ -195,6 +203,7 @@ func ImportConfigText(text string) string {
 	}
 	state.Lock()
 	state.maxWorkers = cfg.Setting.BasicSetting.MaxWorkers
+	configureLogsLocked(cfg)
 	state.Unlock()
 	pushLog("system", "config imported")
 	return ok(cfg)
@@ -373,7 +382,7 @@ func StartTask(uid string) (result string) {
 		StartTime: time.Now().Format("2006-01-02 15:04:05"),
 		LastLog:   logLine("system", "task started"),
 	}
-	state.logs = appendLimited(state.logs, logLine("system", "task started uid="+uid))
+	state.hub.Push(logLine("system", "task started uid="+uid))
 	state.timerGen[uid]++
 	state.Unlock()
 	updateTaskDuration(uid, po.RunDurationMinutes)
@@ -405,7 +414,7 @@ func StopTask(uid string) string {
 	task.State = "stopped"
 	task.LastLog = logLine("system", "task stopped")
 	state.tasks[uid] = task
-	state.logs = appendLimited(state.logs, logLine("system", "task stopped uid="+uid))
+	state.hub.Push(logLine("system", "task stopped uid="+uid))
 	state.Unlock()
 	return ok("ok")
 }
@@ -445,12 +454,13 @@ func GetTaskStatusesJSON() string {
 func GetRecentLogsJSON(limit int64) string {
 	state.Lock()
 	defer state.Unlock()
-	if limit <= 0 || int(limit) >= len(state.logs) {
-		cp := append([]string(nil), state.logs...)
-		return ok(cp)
-	}
-	cp := append([]string(nil), state.logs[len(state.logs)-int(limit):]...)
-	return ok(cp)
+	return ok(state.hub.Recent(int(limit)))
+}
+
+func GetRecentLogText() string {
+	state.Lock()
+	defer state.Unlock()
+	return state.hub.RecentLogText()
 }
 
 func ListXXTExamCodeRequestsJSON() string {
@@ -507,7 +517,9 @@ func TestQuestionBankJSON() string {
 	if err != nil {
 		return fail(CodeInternalError, err.Error())
 	}
-	result, err := service.TestQuestionBank(cfg.Setting.ApiQueSetting)
+	result, err := service.TestQuestionBankWithLog(cfg.Setting.ApiQueSetting, func(line string) {
+		pushLog("INFO", line)
+	})
 	if err != nil {
 		return fail(CodeInternalError, err.Error())
 	}
@@ -605,8 +617,12 @@ func runMobileTask(ctx context.Context, po service.AccountPO, taskGen uint64) {
 	case "WELEARN":
 		service.RunWeLearn(setting, user, emit)
 	case "ICVE":
+		if service.IsSPOCAccount(po.AccountType, user.URL) {
+			runErr = service.RunSPOCStudy(setting, user, emit)
+			break
+		}
 		randFail, submitThreshold := icveOptions(po)
-		service.RunIcveWithCourseOpts(setting, user, randFail, submitThreshold, emit)
+		runErr = service.RunIcveWithCourseOpts(setting, user, randFail, submitThreshold, emit)
 	case "HQKJ":
 		service.RunHqkj(setting, user, emit)
 	case "KETANGX":
@@ -690,14 +706,13 @@ func icveOptions(po service.AccountPO) (int, int) {
 func pushLog(level, msg string) {
 	state.Lock()
 	defer state.Unlock()
-	state.logs = appendLimited(state.logs, logLine(level, msg))
+	state.hub.Push(logLine(level, msg))
 }
 
 func pushTaskLog(uid, msg string) {
 	state.Lock()
 	defer state.Unlock()
-	line := msg
-	state.logs = appendLimited(state.logs, line)
+	line := state.hub.Push(msg)
 	task := state.tasks[uid]
 	task.LastLog = line
 	state.tasks[uid] = task
@@ -745,7 +760,7 @@ func autoStopTask(uid string, generation uint64, minutes int) {
 	task.State = "stopped"
 	task.LastLog = logLine("system", fmt.Sprintf("run duration reached; task stopped (%d minutes)", minutes))
 	state.tasks[uid] = task
-	state.logs = appendLimited(state.logs, task.LastLog)
+	state.hub.Push(task.LastLog)
 	state.Unlock()
 }
 
@@ -753,12 +768,11 @@ func logLine(level, msg string) string {
 	return "[" + time.Now().Format("2006-01-02 15:04:05") + "] [" + level + "] " + msg
 }
 
-func appendLimited(lines []string, line string) []string {
-	lines = append(lines, line)
-	if len(lines) > 1000 {
-		return lines[len(lines)-1000:]
+func configureLogsLocked(cfg service.AppConfig) {
+	b := cfg.Setting.BasicSetting
+	if err := state.hub.ConfigureFiles(state.dataDir, b.LogOutFileSw == 1, strings.EqualFold(b.LogLevel, "DEBUG")); err != nil {
+		state.hub.Push(logLine("system", "日志落盘配置失败："+err.Error()))
 	}
-	return lines
 }
 
 type errString string

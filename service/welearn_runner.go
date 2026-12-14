@@ -59,7 +59,7 @@ func newWeLearnCache(user consoleConfig.User) *welearnAPI.WeLearnUserCache {
 	}
 }
 
-func RunWeLearnSafe(setting consoleConfig.Setting, user consoleConfig.User, emit emitFn) {
+func RunWeLearnSafe(setting consoleConfig.Setting, user consoleConfig.User, emit emitFn) error {
 	if emit == nil {
 		emit = func(string, ...interface{}) {}
 	}
@@ -72,7 +72,7 @@ func RunWeLearnSafe(setting consoleConfig.Setting, user consoleConfig.User, emit
 		return struct{}{}, action.WeLearnLoginAction(cache)
 	}); err != nil {
 		emit("%s", formatWeLearnLog(account, "", "", "", "登录失败："+err.Error()))
-		return
+		return fmt.Errorf("WeLearn 登录失败：%w", err)
 	}
 	emit("%s", formatWeLearnLog(account, "", "", "", "登录成功，开始刷课"))
 
@@ -81,7 +81,7 @@ func RunWeLearnSafe(setting consoleConfig.Setting, user consoleConfig.User, emit
 	})
 	if err != nil {
 		emit("%s", formatWeLearnLog(account, "", "", "", "拉取课程失败："+err.Error()))
-		return
+		return fmt.Errorf("WeLearn 拉取课程失败：%w", err)
 	}
 	emit("%s", formatWeLearnLog(account, "", "", "", fmt.Sprintf("已拉取课程总数：%d", len(courses))))
 
@@ -92,6 +92,7 @@ func RunWeLearnSafe(setting consoleConfig.Setting, user consoleConfig.User, emit
 		runWeLearnCourse(setting, user, cache, course, emit)
 	}
 	emit("%s", formatWeLearnLog(account, "", "", "", "任务完成"))
+	return nil
 }
 
 func shouldSkipWeLearnCourse(user consoleConfig.User, courseName string) bool {

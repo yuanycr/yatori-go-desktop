@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { Pause, Play, Trash2, RefreshCw } from 'lucide-react'
 import { api, onAnyLog } from '../lib/api'
 import AnimatedSelect from '../components/AnimatedSelect'
@@ -26,9 +26,50 @@ function stripANSI(s: string) {
   return s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
 }
 
+function useLogView(limit: number) {
+  const [live, setLive] = useState<string[]>([])
+  // Keep the exact visible array even if an update was queued just before pause.
+  const [snapshot, setSnapshot] = useState<string[] | null>(null)
+  const paused = snapshot !== null
+  const request = useRef(0)
+
+  const reload = useCallback(async () => {
+    if (paused) return
+    const id = ++request.current
+    const r = await api.getRecentLogs(limit)
+    if (id === request.current && r.ok) setLive(r.data.map(stripANSI))
+  }, [limit, paused])
+
+  useEffect(() => {
+    if (paused) return
+    let active = true
+    const off = onAnyLog(item => {
+      if (active) setLive(prev => [...prev.slice(1 - limit), stripANSI(item.msg)])
+    })
+    void reload()
+    const timer = window.setInterval(reload, 2000)
+    return () => {
+      active = false
+      ++request.current
+      window.clearInterval(timer)
+      off?.()
+    }
+  }, [limit, paused, reload])
+
+  const clear = () => {
+    ++request.current
+    setLive([])
+    if (paused) setSnapshot([])
+  }
+  const togglePause = () => {
+    ++request.current
+    setSnapshot(paused ? null : live)
+  }
+  return { lines: snapshot ?? live, paused, togglePause, clear, reload }
+}
+
 export default function LogsPage() {
-  const [lines, setLines] = useState<string[]>([])
-  const [paused, setPaused] = useState(false)
+  const { lines, paused, togglePause, clear, reload } = useLogView(LOG_HISTORY_LIMIT)
   const [filter, setFilter] = useState('')
   const [level, setLevel] = useState<LogLevel>(() => {
     const saved = localStorage.getItem(LOG_LEVEL_STORAGE_KEY)?.toUpperCase()
@@ -43,30 +84,7 @@ export default function LogsPage() {
         if (LOG_LEVELS.includes(cfgLevel as LogLevel)) setLevel(cfgLevel as LogLevel)
       })
     }
-    api.getRecentLogs(LOG_HISTORY_LIMIT).then(r => { if (r.ok && r.data.length) setLines(r.data.map(stripANSI)) })
-    const off = onAnyLog(item => {
-      setLines(prev => [...prev.slice(-(LOG_HISTORY_LIMIT - 1)), stripANSI(item.msg)])
-    })
-    return off
   }, [])
-
-  // Android's WebView bridge does not expose the Wails log:all event.
-  // Poll the core while the log view is live so new task output appears
-  // without requiring a navigation change. Pausing the view also pauses IO.
-  useEffect(() => {
-    if (paused) return
-    let active = true
-    const poll = () => {
-      api.getRecentLogs(LOG_HISTORY_LIMIT).then(r => {
-        if (active && r.ok) setLines(r.data.map(stripANSI))
-      })
-    }
-    const timer = window.setInterval(poll, 2000)
-    return () => {
-      active = false
-      window.clearInterval(timer)
-    }
-  }, [paused])
 
   const setLogLevel = (next: LogLevel) => {
     setLevel(next)
@@ -84,11 +102,6 @@ export default function LogsPage() {
   })
 
   const cls = (line: string) => `log-line log-${detectLevel(line)}`
-
-  const reload = async () => {
-    const r = await api.getRecentLogs(LOG_HISTORY_LIMIT)
-    if (r.ok) setLines(r.data.map(stripANSI))
-  }
 
   const statusText = () => {
     const parts = [`${visible.length} 行`, `等级 >= ${level}`]
@@ -117,17 +130,17 @@ export default function LogsPage() {
             value={filter}
             onChange={e => setFilter(e.target.value)}
           />
-          <button className="btn btn-ghost btn-sm" onClick={() => setPaused(p => !p)}>
+          <button className="btn btn-ghost btn-sm" onClick={togglePause}>
             {paused
               ? <><Play size={13} strokeWidth={2} style={{ marginRight: 4, verticalAlign: 'middle' }} />恢复</>
               : <><Pause size={13} strokeWidth={2} style={{ marginRight: 4, verticalAlign: 'middle' }} />暂停</>
             }
           </button>
-          <button className="btn btn-ghost btn-sm" onClick={() => setLines([])}>
+          <button className="btn btn-ghost btn-sm" onClick={clear}>
             <Trash2 size={13} strokeWidth={2} style={{ marginRight: 4, verticalAlign: 'middle' }} />
             清空
           </button>
-          <button className="btn btn-ghost btn-sm" onClick={reload}>
+          <button className="btn btn-ghost btn-sm" disabled={paused} onClick={reload}>
             <RefreshCw size={13} strokeWidth={2} style={{ marginRight: 4, verticalAlign: 'middle' }} />
             刷新
           </button>

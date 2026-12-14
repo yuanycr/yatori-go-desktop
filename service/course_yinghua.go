@@ -50,7 +50,7 @@ func getYingHuaCourses(po AccountPO) ([]CourseVO, error) {
 		}
 		id := fmt.Sprintf("%v", c.Id)
 		vos = append(vos, CourseVO{
-			Platform:       "YINGHUA",
+			Platform:       po.AccountType,
 			Key:            id,
 			CourseID:       id,
 			CourseName:     c.Name,

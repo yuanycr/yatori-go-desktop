@@ -33,13 +33,14 @@ func needsCoreRuntime(platform string) bool {
 	}
 }
 
-func runWorker(uid string) int {
+func runWorker(uid string) (exitCode int) {
 	p := func(format string, args ...interface{}) {
 		fmt.Println(workerLog(format, args...))
 	}
 
 	defer func() {
 		if r := recover(); r != nil {
+			exitCode = 1
 			p("worker panic: %v", r)
 			p("stack:\n%s", debug.Stack())
 		}
@@ -205,8 +206,15 @@ func runWorker(uid string) int {
 	case "CQIE":
 		service.RunCqie(setting, user, emit)
 	case "WELEARN":
-		service.RunWeLearn(setting, user, emit)
+		runErr = service.RunWeLearnSafe(setting, user, emit)
 	case "ICVE":
+		if service.IsSPOCAccount(po.AccountType, user.URL) {
+			if err := service.RunSPOCStudy(setting, user, emit); err != nil {
+				p("职教云任务未完成：%s", err)
+				return 1
+			}
+			return 0
+		}
 		randFail := 0
 		submitThreshold := 60
 		var ccIcve service.CoursesCustom
@@ -216,7 +224,7 @@ func runWorker(uid string) int {
 				submitThreshold = ccIcve.SubmitThresholdPercent
 			}
 		}
-		service.RunIcveWithCourseOpts(setting, user, randFail, submitThreshold, emit)
+		runErr = service.RunIcveWithCourseOpts(setting, user, randFail, submitThreshold, emit)
 	case "HQKJ":
 		service.RunHqkj(setting, user, emit)
 	case "KETANGX":

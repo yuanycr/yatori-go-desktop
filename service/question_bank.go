@@ -92,6 +92,12 @@ var questionBankProbes = [...]struct {
 }
 
 func TestQuestionBank(setting ApiQueSetting) (string, error) {
+	return TestQuestionBankWithLog(setting, nil)
+}
+
+// TestQuestionBankWithLog runs the same single probe as the settings dialog.
+// Only the question and parsed answer are logged, never the raw HTTP payload.
+func TestQuestionBankWithLog(setting ApiQueSetting, emit func(string)) (string, error) {
 	probe := questionBankProbes[rand.IntN(len(questionBankProbes))]
 	q := QuestionBankQuestion{
 		Type:       "单选题",
@@ -99,7 +105,11 @@ func TestQuestionBank(setting ApiQueSetting) (string, error) {
 		Options:    probe.options[:],
 		CourseName: "连通性测试",
 	}
+	setting = normalizeQuestionBankSetting(setting)
 	result, err := QueryQuestionBank(setting, q)
+	if emit != nil {
+		emit("[题库测试] " + questionBankAnswerLog(setting, q, result.Answers, err))
+	}
 	if err != nil {
 		return "", fmt.Errorf("测试题「%s」：%w", q.Content, err)
 	}
