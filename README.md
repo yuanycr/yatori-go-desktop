@@ -12,9 +12,9 @@ Yatori Go Desktop 是基于 [yatori-dev/yatori-go-console](https://github.com/ya
 
 ## 当前版本
 
-v0.4.3-Beta0.1（预发布）
+v0.4.3-Beta0.2（预发布）
 
-修复已知bug
+修复学习通课程名含特殊或连续空格时，包含和排除筛选失效的问题。
 
 ## v0.4.2 更新重点
 
@@ -121,13 +121,13 @@ wails build -platform windows/amd64 -o yatori-go-desktop.exe
 Android 版不重复维护平台业务逻辑，只消费桌面仓库发布的 `mobilecore` 产物。
 
 ```powershell
-.\scripts\build-mobilecore.ps1 -Version 0.4.3-Beta0.1 -Target android/arm64 -ApiSchemaVersion 1
+.\scripts\build-mobilecore.ps1 -Version 0.4.3-Beta0.2 -Target android/arm64 -ApiSchemaVersion 1
 ```
 
 产物默认输出到 `release/`：
 
 ```text
-yatori-mobile-v0.4.3-Beta0.1.aar
+yatori-mobile-v0.4.3-Beta0.2.aar
 api-schema.json
 yatori-core-version.json
 yatori-mobilecore-checksums.json

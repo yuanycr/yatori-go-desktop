@@ -250,6 +250,21 @@ func formatTaskPoint(k xuexitong.KnowledgeItem) string {
 	return label
 }
 
+// 学习通的课名可能含不换行空格。只在筛选时统一空白，保留词间分隔和原始课名。
+func xxtCourseNameKey(name string) string {
+	return strings.Join(strings.Fields(name), " ")
+}
+
+func xxtCourseNameSet(names []string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		if key := xxtCourseNameKey(name); key != "" {
+			set[key] = true
+		}
+	}
+	return set
+}
+
 // SafeRun 执行学习任务，返回 error（不会 os.Exit/log.Fatal）
 func SafeRun(ctx context.Context, setting consoleConfig.Setting,
 	user *consoleConfig.User, cache *xuexitongApi.XueXiTUserCache,
@@ -325,6 +340,8 @@ func SafeRunWithExamOptions(ctx context.Context, setting consoleConfig.Setting,
 	}
 
 	// 统计过滤结果
+	include := xxtCourseNameSet(user.CoursesCustom.IncludeCourses)
+	exclude := xxtCourseNameSet(user.CoursesCustom.ExcludeCourses)
 	var included, excluded, skipped int
 	var wg sync.WaitGroup
 
@@ -334,16 +351,14 @@ func SafeRunWithExamOptions(ctx context.Context, setting consoleConfig.Setting,
 		}
 		course := courseList[i] // 避免闭包捕获问题
 
-		// 排除课程（按名称精确匹配）
-		if len(user.CoursesCustom.ExcludeCourses) > 0 &&
-			consoleConfig.CmpCourse(course.CourseName, user.CoursesCustom.ExcludeCourses) {
+		key := xxtCourseNameKey(course.CourseName)
+		if exclude[key] {
 			sysLog("课程被排除列表跳过：course=%s", course.CourseName)
 			excluded++
 			continue
 		}
-		// 包含课程（按名称精确匹配；为空则全部学）
-		if len(user.CoursesCustom.IncludeCourses) > 0 &&
-			!consoleConfig.CmpCourse(course.CourseName, user.CoursesCustom.IncludeCourses) {
+		// 只有原始包含列表为空才允许全部课程，避免纯空白配置意外放行。
+		if len(user.CoursesCustom.IncludeCourses) > 0 && !include[key] {
 			sysLog("课程被包含列表跳过：course=%s", course.CourseName)
 			skipped++
 			continue

@@ -7,6 +7,34 @@ import (
 	xuexitongApi "github.com/yatori-dev/yatori-go-core/api/xuexitong"
 )
 
+func TestXXTCourseNameSet(t *testing.T) {
+	const course = "示例学年第二学期 示例课程乙(总第1期)"
+	include := xxtCourseNameSet([]string{"示例课程甲", course, "示例课程丙"})
+	for _, name := range []string{
+		"示例课程甲",
+		"示例学年第二学期\u00a0示例课程乙(总第1期)",
+		"示例课程丙",
+	} {
+		if !include[xxtCourseNameKey(name)] {
+			t.Errorf("漏选课程 %q", name)
+		}
+	}
+	exclude := xxtCourseNameSet([]string{" 示例学年第二学期\u3000 \t示例课程乙(总第1期)  "})
+	if !exclude[xxtCourseNameKey(course)] {
+		t.Error("排除列表中的全角和连续空白未匹配")
+	}
+	for _, name := range []string{
+		"示例学年第一学期 示例课程乙(总第1期)",
+		"示例学年第二学期 示例课程乙(总第2期)",
+		"示例学年第二学期示例课程乙(总第1期)",
+		"示例课程乙",
+	} {
+		if include[xxtCourseNameKey(name)] {
+			t.Errorf("误选课程 %q", name)
+		}
+	}
+}
+
 func TestXXTExtractExamJumpURL(t *testing.T) {
 	html := `<input type="hidden" id="examJumpUrl" value="/exam-ans/exam/phone/task-exam?courseId=1&amp;code=t8918554" />`
 	got := xxtExtractExamJumpURL(html)

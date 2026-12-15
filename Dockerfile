@@ -3,7 +3,7 @@ ARG GO_VERSION=1.27.3
 FROM golang:${GO_VERSION}-bookworm
 
 LABEL org.opencontainers.image.title="yatori-go-desktop"
-LABEL org.opencontainers.image.version="0.4.3-Beta0.1"
+LABEL org.opencontainers.image.version="0.4.3-Beta0.2"
 
 WORKDIR /src/yatori-go-desktop
 
