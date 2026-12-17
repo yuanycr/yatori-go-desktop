@@ -411,13 +411,41 @@ func safeRunCourse(ctx context.Context, setting consoleConfig.Setting,
 
 	emit("%s", formatXXTLog("学习通", cache.Name, course.CourseName, "", "", "开始处理课程"))
 
-	// 章节学习
-	if err := safeRunChapter(ctx, setting, user, cache, course, model3Caches, nodeSem, nodeSemMu, nodeSemUsed, submitThreshold, randomAnswerOnFail, emit); err != nil {
-		emit("%s", formatXXTLog("学习通", cache.Name, course.CourseName, "", "", "章节学习错误: "+err.Error()))
+	runChapters := func() {
+		if err := safeRunChapter(ctx, setting, user, cache, course, model3Caches, nodeSem, nodeSemMu, nodeSemUsed, submitThreshold, randomAnswerOnFail, emit); err != nil {
+			emit("%s", formatXXTLog("学习通", cache.Name, course.CourseName, "", "", "章节学习错误: "+err.Error()))
+		}
 	}
-	// 作业/考试
-	safeRunWorkAndExam(ctx, setting, user, cache, course, submitThreshold, emit)
+	runWorkAndExam := func() {
+		safeRunWorkAndExam(ctx, setting, user, cache, course, submitThreshold, emit)
+	}
+	if user.CoursesCustom.VideoModel == 0 && !xxtChapterTestEnabled(user.CoursesCustom) {
+		emit("%s", formatXXTLog("学习通", cache.Name, course.CourseName, "", "", "未启用章节任务，跳过章节和任务卡片"))
+	}
+	runXXTCourseStages(ctx, user.CoursesCustom, runChapters, runWorkAndExam)
+	if ctx.Err() != nil {
+		return
+	}
 	emit("%s", formatXXTLog("学习通", cache.Name, course.CourseName, "", "", "课程学习完毕"))
+}
+
+func xxtChapterTestEnabled(cc consoleConfig.CoursesCustom) bool {
+	return cc.AutoExam != 0 && (cc.CxChapterTestSw == nil || *cc.CxChapterTestSw != 0)
+}
+
+// 普通作业和考试不依赖章节卡片。不刷视频时优先处理它们，只为已开启的章节测验扫描卡片。
+func runXXTCourseStages(ctx context.Context, cc consoleConfig.CoursesCustom, chapters, workAndExam func()) {
+	if cc.VideoModel != 0 && ctx.Err() == nil {
+		chapters()
+	}
+	work := cc.CxWorkSw != nil && *cc.CxWorkSw == 1
+	exam := cc.CxExamSw != nil && *cc.CxExamSw == 1
+	if cc.AutoExam != 0 && (work || exam) && ctx.Err() == nil {
+		workAndExam()
+	}
+	if cc.VideoModel == 0 && xxtChapterTestEnabled(cc) && ctx.Err() == nil {
+		chapters()
+	}
 }
 
 func safeRunChapter(ctx context.Context, setting consoleConfig.Setting,
@@ -658,17 +686,7 @@ func safeRunNode(ctx context.Context, setting consoleConfig.Setting,
 	}
 
 	// 章节测验（workDTOs）
-	cxChapterSw := 1
-	if user.CoursesCustom.CxChapterTestSw != nil {
-		cxChapterSw = *user.CoursesCustom.CxChapterTestSw
-	}
-	if workDTOs == nil {
-		// 无章节测验，静默跳过
-	} else if user.CoursesCustom.AutoExam == 0 {
-		// 自动答题关闭时不逐条输出章节测验跳过日志。
-	} else if cxChapterSw == 0 {
-		// 章节测验关闭时不逐条输出跳过日志。
-	} else {
+	if workDTOs != nil && xxtChapterTestEnabled(user.CoursesCustom) {
 		xlog(tp, "", fmt.Sprintf("检测到章节测验，共 %d 个", len(workDTOs)))
 		for _, wd := range workDTOs {
 			if ctx.Err() != nil {

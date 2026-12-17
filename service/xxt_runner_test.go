@@ -1,11 +1,61 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"testing"
 
 	xuexitongApi "github.com/yatori-dev/yatori-go-core/api/xuexitong"
+
+	consoleConfig "yatori-go-console/config"
 )
+
+func TestXXTCourseStages(t *testing.T) {
+	on, off := 1, 0
+	for _, tc := range []struct {
+		name                string
+		video, auto         int
+		chapter, work, exam *int
+		want                string
+	}{
+		{"只做作业", 0, 1, &off, &on, nil, "答题"},
+		{"只做考试", 0, 2, &off, nil, &on, "答题"},
+		{"作业和考试仅调度一次", 0, 2, &off, &on, &on, "答题"},
+		{"章测默认开启", 0, 1, nil, &on, nil, "答题章节"},
+		{"只做章测", 0, 2, &on, nil, nil, "章节"},
+		{"关闭自动答题", 0, 0, &on, &on, &on, ""},
+		{"全部关闭", 0, 1, &off, &off, &off, ""},
+		{"串行视频", 1, 0, nil, nil, nil, "章节"},
+		{"并发课程", 2, 1, &off, &on, nil, "章节答题"},
+		{"并发任务点", 3, 2, &on, &on, &on, "章节答题"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cc := consoleConfig.CoursesCustom{VideoModel: tc.video, AutoExam: tc.auto,
+				CxChapterTestSw: tc.chapter, CxWorkSw: tc.work, CxExamSw: tc.exam}
+			got := ""
+			runXXTCourseStages(context.Background(), cc, func() { got += "章节" }, func() { got += "答题" })
+			if got != tc.want {
+				t.Fatalf("执行顺序 %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestXXTCourseCancellationBetweenStages(t *testing.T) {
+	on := 1
+	for _, video := range []int{0, 1} {
+		ctx, cancel := context.WithCancel(context.Background())
+		cc := consoleConfig.CoursesCustom{VideoModel: video, AutoExam: 1, CxWorkSw: &on}
+		calls := 0
+		stop := func() { calls++; cancel() }
+		runXXTCourseStages(ctx, cc, stop, stop)
+		runXXTCourseStages(ctx, cc, stop, stop)
+		cancel()
+		if calls != 1 {
+			t.Errorf("videoModel=%d 取消后执行次数异常：%d", video, calls)
+		}
+	}
+}
 
 func TestXXTCourseNameSet(t *testing.T) {
 	const course = "示例学年第二学期 示例课程乙(总第1期)"
