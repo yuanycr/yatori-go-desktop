@@ -707,6 +707,9 @@ func safeRunNode(ctx context.Context, setting consoleConfig.Setting,
 				continue
 			}
 			flag, _ := wd.AttachmentsDetection(mobileCard)
+			if !flag {
+				continue
+			}
 			qa, err3 := xuexitong.ParseWorkQuestionAction(cache, &wd)
 			if err3 != nil {
 				if strings.Contains(err3.Error(), "已截止，不能作答") {
@@ -716,12 +719,16 @@ func safeRunNode(ctx context.Context, setting consoleConfig.Setting,
 				xlog(tp, "", "解析章节测验题目失败: "+err3.Error())
 				continue
 			}
-			if !flag {
-				continue
-			}
-			hasQ := len(qa.Short) + len(qa.Choice) + len(qa.Judge) + len(qa.Fill) + len(qa.TermExplanation) + len(qa.Essay)
-			if hasQ == 0 {
-				continue
+			if err := chapterLayoutError(qa); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				xlog(tp, qa.Title, "章节测验解析不完整，重新读取一次："+err.Error())
+				qa, err3 = xuexitong.ParseWorkQuestionAction(cache, &wd)
+				if err3 != nil {
+					xlog(tp, "", "重新读取章节测验失败，未提交："+receiptText(err3.Error()))
+					continue
+				}
 			}
 			safeChapterTestAction(ctx, setting, user, cache, course, curKnowledge, &wd, qa, submitThreshold, randomAnswerOnFail, emit)
 		}
@@ -1851,7 +1858,7 @@ func randomChoiceAnswer(q xuexitongApi.ChoiceQue) ([]string, string, bool) {
 // normalizeChoiceAnswers 将 AI 返回的答案列表映射到选项文本。
 func normalizeChoiceAnswers(q xuexitongApi.ChoiceQue, answers []string, pfx func(string)) []string {
 	optParts := []string{}
-	for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H"} {
+	for _, k := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"} {
 		if v := q.Options[k]; v != "" {
 			optParts = append(optParts, k+"="+v)
 		}
@@ -1859,17 +1866,11 @@ func normalizeChoiceAnswers(q xuexitongApi.ChoiceQue, answers []string, pfx func
 	if len(optParts) > 0 {
 		pfx("选择题选项：" + strings.Join(optParts, ", "))
 	}
-	var out []string
-	for _, a := range answers {
-		upper := strings.ToUpper(strings.TrimSpace(a))
-		if len(upper) == 1 && upper[0] >= 'A' && upper[0] <= 'N' {
-			if text := q.Options[upper]; text != "" {
-				pfx(fmt.Sprintf("选择题答案匹配：AI=%s -> %s", upper, text))
-				out = append(out, text)
-				continue
-			}
-		}
-		out = append(out, a)
+	out := chapterChoiceValues(q, answers)
+	if len(out) > 0 {
+		pfx("选择题匹配结果：" + logAnswerValues(out))
+	} else if len(answers) > 0 {
+		pfx("选择题答案无法唯一匹配，未写入")
 	}
 	return out
 }
@@ -1913,6 +1914,10 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 	}
 
 	// 配置检查：未配置则跳过答题
+	if err := chapterLayoutError(qa); err != nil {
+		pfx("章节测验未提交：" + err.Error() + "，请在学习通核对测验状态")
+		return
+	}
 	switch user.CoursesCustom.AutoExam {
 	case 0:
 		pfx("AutoExam=0，跳过答题")
@@ -1999,6 +2004,7 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 			answerQ(func() {
 				q.AnswerXXTAIGet(cache, qa.ClassId, qa.CourseId, qa.Cpi, msg)
 				pfx("内置 AI 处理后题目答案：" + logAnswerValues(q.Answers))
+				q.SetAnswers(normalizeChoiceAnswers(*q, q.Answers, pfx))
 				if len(q.Answers) > 0 {
 					answered++
 					gotAnswer = true
@@ -2226,7 +2232,11 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 
 	// 提交前修正 + 快照
 	totalQ := len(qa.Choice) + len(qa.Judge) + len(qa.Fill) + len(qa.Short) + len(qa.TermExplanation) + len(qa.Essay) + len(qa.Matching)
-	xuexitong.AnswerFixedPattern(qa.Choice, qa.Judge)
+	xuexitong.AnswerFixedPattern(nil, qa.Judge)
+	if err := validateChapterChoices(qa); err != nil {
+		pfx("章节测验未提交：" + err.Error())
+		return
+	}
 
 	// 答案快照
 	choiceSnap := []string{}
@@ -2244,13 +2254,17 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 	pfx(fmt.Sprintf("提交前答案快照：choice=%s, judge=%s, fill=%s",
 		strings.Join(choiceSnap, "|"), strings.Join(judgeSnap, "|"), strings.Join(fillSnap, "|")))
 
-	var resultStr string
 	shouldSubmit := false
 
-	if tokenBad || answered == 0 {
-		pfx(fmt.Sprintf("AI 不可用或无有效答题（answered=%d tokenBad=%v），已禁止提交，仅保存", answered, tokenBad))
-		resultStr, _ = xuexitong.WorkNewSubmitAnswerAction(cache, qa, false)
-		shouldSubmit = false
+	if ctx.Err() != nil {
+		return
+	}
+	if answered == 0 {
+		pfx("章节测验无有效答案，未保存、未提交")
+		return
+	}
+	if tokenBad {
+		pfx("AI 不可用，已禁止提交，仅保存")
 	} else {
 		switch user.CoursesCustom.ExamAutoSubmit {
 		case 0:
@@ -2269,7 +2283,11 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 					map[bool]string{true: "将提交", false: "仅保存"}[shouldSubmit]))
 			}
 		}
-		resultStr, _ = xuexitong.WorkNewSubmitAnswerAction(cache, qa, shouldSubmit)
+	}
+	resultStr, submitErr := xuexitong.WorkNewSubmitAnswerAction(cache, qa, shouldSubmit)
+	if submitErr != nil {
+		pfx("章节测验请求失败，结果未确认：" + receiptText(submitErr.Error()))
+		return
 	}
 	// The mobile endpoint may return status:false/enc error while the Go call
 	// itself succeeds. Refresh the question metadata and retry without invoking
@@ -2280,24 +2298,27 @@ func safeChapterTestAction(ctx context.Context, setting consoleConfig.Setting,
 		}
 		fresh, err := xuexitong.ParseWorkQuestionAction(cache, workPoint)
 		if err != nil {
-			pfx(fmt.Sprintf("第 %d 次刷新章节测验上下文失败：%s", retry, err.Error()))
+			pfx(fmt.Sprintf("第 %d 次刷新章节测验上下文失败：%s", retry, receiptText(err.Error())))
 			break
 		}
-		copyChapterQuestionAnswers(&fresh, &qa)
+		if err := restoreChapterAnswers(&fresh, qa); err != nil {
+			pfx("章节测验停止重试：" + err.Error())
+			break
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		qa = fresh
 		resultStr, err = xuexitong.WorkNewSubmitAnswerAction(cache, qa, shouldSubmit)
 		if err != nil {
-			pfx(fmt.Sprintf("第 %d 次章节测验提交请求失败：%s", retry, err.Error()))
+			pfx(fmt.Sprintf("第 %d 次章节测验请求失败，结果未确认：%s", retry, receiptText(err.Error())))
+			return
 		} else {
-			pfx(fmt.Sprintf("第 %d 次章节测验提交重试返回：%s", retry, resultStr))
+			pfx(fmt.Sprintf("第 %d 次章节测验重试返回：%s", retry, receiptForLog(resultStr)))
 		}
 	}
 
-	if !xxtSubmitResponseFailed(resultStr) {
-		pfx("章节作业答题完毕，服务器返回：" + resultStr)
-	} else {
-		pfx("章节作业答题保存/提交失败，服务器返回：" + resultStr)
-	}
+	pfx(chapterReceipt(resultStr, shouldSubmit))
 }
 
 // safeAnswerAIGet 调 OpenAI-compatible API 获取回复，解析为 []string 答案列表。
